@@ -68,6 +68,12 @@ class KernelService : Service() {
         stateJob?.cancel()
         scope.cancel()
         releaseWakeLock()
+        // 内核契约要求显式 stop：服务被系统回收时进程可能还活着，内核会继续跑但没人收尾，
+        // 所以不能只靠进程退出兜底，必须在这里补一次 nativeStop。它最多阻塞 8 秒，
+        // 绝不能放在主线程；stop() 本身是非 suspend 的阻塞调用，因此起一条独立线程执行。
+        if (runtime.isRunning) {
+            Thread({ runCatching { runtime.stop() } }, "fuyubot-stop").start()
+        }
         super.onDestroy()
     }
 

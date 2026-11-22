@@ -13,6 +13,19 @@ data_dir = "fuyubot-data"
 # api_hash is a credential. Do not commit this file to a public repository.
 api_hash = ""
 
+[roles]
+# 主人 / 全局管理员 id；两者不受 [command].whitelist 限制。
+# owners 为空时 user 账户默认自己是主人；填了就按列表来。
+# ⚠️ bot 账户没有隐式主人：不填 owners，owner / admin 级命令谁都触发不了。
+owners = []
+admins = []
+
+[cache]
+# TDLib 对象缓存（chat / user / basic_group 等每种类型单独一份，LRU 淘汰）。
+# capacity 是「每种类型」的上限，不是总数。
+enabled = true
+capacity = 100
+
 [command]
 # 命令头：单个字符的数组；不写就按账号类型取默认值（bot 认 "/"，user 认 "."）。
 # prefix = ["/", "."]
@@ -28,6 +41,12 @@ dir = "fuyubot-plugins"
 log_level = "info"
 # 插件商店索引；删掉这一行或留空即关闭内核侧商店。
 registry_url = "https://catmoecircle.github.io/FuyuBot-plugins/index.json"
+
+[update]
+# 启动时问一次 GitHub 的 Releases API，有新版本只在界面上提示。
+# 只读、不下载、不替换程序本体；内核 run 不联网检查。
+enabled = true
+repo = "CatMoeCircle/Fuyu-Bot"
 
 [tdlib]
 # Empty uses the tdjson bundled with the Android kernel.

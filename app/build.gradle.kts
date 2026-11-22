@@ -15,8 +15,12 @@ android {
         applicationId = "com.CatMoeCircle.fuyutd"
         minSdk = 33
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 10999
+        versionName = "0.1.9"
+        // 内核只发 arm64-v8a / x86_64，32 位设备装不了；真正拦截在 KernelManager 的 ELF e_machine 校验。
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     buildTypes {

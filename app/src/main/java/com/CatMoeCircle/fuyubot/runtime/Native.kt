@@ -1,6 +1,7 @@
 package com.catmoecircle.fuyubot.runtime
 
 import android.util.Log
+import java.io.File
 
 /**
  * libfuyubotjni.so 的 JNI 绑定。
@@ -25,6 +26,18 @@ class Native(
     mainLibraryPath: String,
 ) {
     init {
+        // 新内核是动态依赖形态（DT_NEEDED = libssl / libcrypto / libc++_shared），而 Android 的
+        // linker 既不认 DT_RPATH，也不去 .so 自己所在目录找依赖；不先装依赖，
+        // 下一行 System.load(tdlibPath) 就会 UnsatisfiedLinkError: library "libssl.so" not found。
+        // 旧静态包不带这些文件，isFile 为假直接跳过，与以前的行为一致。
+        val preloadDir = File(tdlibPath).parentFile
+        for (name in PRELOAD_ORDER) {
+            val dep = File(preloadDir, name)
+            if (dep.isFile) {
+                Log.i(TAG, "preload $name thread=${Thread.currentThread().name} path=$dep")
+                System.load(dep.absolutePath)
+            }
+        }
         // 崩溃根因排查用：记录「哪个线程、以什么顺序」加载内核库。
         // 崩溃栈显示崩在 pthread_key_clean_all（线程退出执行 TLS destructor），
         // 需要知道是哪些线程跑过这些库，以及加载是否只发生一次、永不卸载。
@@ -116,6 +129,19 @@ class Native(
 
     companion object {
         private const val TAG = "FuyuBotNative"
+
+        /**
+         * tdjson 的依赖库，按**必须的加载顺序**排列（libc++_shared → libcrypto → libssl）。
+         *
+         * 为什么必须在 tdjson 之前：新内核是动态依赖形态，DT_NEEDED 是 libssl / libcrypto /
+         * libc++_shared；Android 的 linker 不认 DT_RPATH、也不去 .so 自己所在目录找依赖，
+         * 依赖不在进程里时 `System.load(tdlibPath)` 第一行就抛 UnsatisfiedLinkError。
+         * 先按 soname 把它们各自 System.load 进进程，tdjson 的 DT_NEEDED 才能命中。
+         *
+         * 为什么 libssl 在 libcrypto 之后：libssl 的 DT_NEEDED 里有 libcrypto，反向不依赖；
+         * 先装被依赖的一方，装 libssl 时才不会又缺 libcrypto。
+         */
+        private val PRELOAD_ORDER = listOf("libc++_shared.so", "libcrypto.so", "libssl.so")
 
         /**
          * 本 App 期望的内核 ABI 下限。

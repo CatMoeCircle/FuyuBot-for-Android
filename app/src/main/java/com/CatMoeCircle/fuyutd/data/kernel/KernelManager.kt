@@ -3,6 +3,7 @@ package com.CatMoeCircle.fuyutd.data.kernel
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.AssetManager
+import android.os.Build
 import androidx.core.content.edit
 import com.CatMoeCircle.fuyutd.data.AppPrefs
 import com.CatMoeCircle.fuyutd.data.FuyuBotConfigRepository
@@ -52,6 +53,13 @@ object KernelManager {
     private const val VERSION_FILE = "kernel-version"
     private const val MAIN_LIBRARY = "libfuyubotjni.so"
     private const val TDLIB_LIBRARY = "libtdjson.so"
+
+    /** 读 ELF 头前 20 字节：魔数 4 + EI_CLASS + … + e_machine（offset 18，小端）。 */
+    private const val ELF_HEADER_BYTES = 20
+
+    /** ELF `e_machine`：AArch64（arm64-v8a）与 x86-64。 */
+    private const val ELF_MACHINE_AARCH64 = 183
+    private const val ELF_MACHINE_X86_64 = 62
 
     /** 用户插件目录名：放在应用专属外置存储根目录下。 */
     const val PLUGIN_DIR_NAME = "fuyubot-plugins"
@@ -180,6 +188,9 @@ object KernelManager {
             Files.createSymbolicLink(runtimeRoot.toPath(), storageDir.toPath())
         }
         migrateLegacyLayout(context)
+        // 内核 run 每 500ms 读 <root>/.fuyubot/log-level；桌面 CLI 起新实例会清掉它，
+        // JNI 路径没人清，残留会把 fuyubot.toml 的 [plugins].log_level 静默盖掉。
+        LogRepository.runtimeLevelFile(context).delete()
     }
 
     /**
@@ -351,6 +362,9 @@ object KernelManager {
 
             require(File(staging, MAIN_LIBRARY).isFile) { "内核资产中缺少 $MAIN_LIBRARY" }
             require(File(staging, TDLIB_LIBRARY).isFile) { "内核资产中缺少 $TDLIB_LIBRARY" }
+            // 资产按 ABI 分开打包（`fuyubot-<版本>-<abi>.apk`），装错包时
+            // System.load() 只报「dlopen failed」，看不出是 ABI 不对，这里按 ELF 头提前拦住。
+            verifyKernelAbi(File(staging, MAIN_LIBRARY))
             // 内置插件装到安装目录**之外**的新插件目录，再把 staging 里的插件目录删掉，
             // 保证安装目录只剩内核本体，内核升级时不会连带清掉插件。
             val installedPlugins = installPackagedPlugins(File(staging, ASSET_PLUGIN_DIR), pluginDir(context))
@@ -529,4 +543,50 @@ object KernelManager {
             val children = assets.list(path).orEmpty()
             if (children.isEmpty()) listOf(path) else listAssetFiles(assets, path)
         }
+
+    /**
+     * 校验内核主库的 ELF `e_machine` 是否落在设备支持的 ABI 内。
+     *
+     * 读不到 ELF 头（不是 ELF 或读取失败）时不拦，交给 `System.load()` 报真正的错；
+     * 读得到就必须命中，否则装上去也只会在加载时崩溃。
+     */
+    private fun verifyKernelAbi(library: File) {
+        val machine = elfMachine(library) ?: return
+        val supported = supportedElfMachines()
+        require(machine in supported) {
+            "内核 ABI 与设备不匹配：$MAIN_LIBRARY 的 e_machine=$machine，" +
+                "设备支持的 ABI=${Build.SUPPORTED_ABIS.joinToString()}"
+        }
+    }
+
+    /**
+     * 读 [file] 的 ELF `e_machine`。
+     *
+     * 只接受 64 位 ELF（`EI_CLASS == 2`）；`e_machine` 在 offset 18、按小端合成。
+     * 不是 ELF / 读取不足 20 字节 / 不是 64 位时返回 null。
+     */
+    private fun elfMachine(file: File): Int? = runCatching {
+        val header = ByteArray(ELF_HEADER_BYTES)
+        file.inputStream().use { input ->
+            if (input.read(header) != header.size) return@runCatching null
+        }
+        val isElf = header[0] == 0x7f.toByte() &&
+            header[1] == 'E'.code.toByte() &&
+            header[2] == 'L'.code.toByte() &&
+            header[3] == 'F'.code.toByte()
+        if (!isElf || (header[4].toInt() and 0xff) != 2) return@runCatching null
+        (header[18].toInt() and 0xff) or ((header[19].toInt() and 0xff) shl 8)
+    }.getOrNull()
+
+    /** 当前设备支持的 ELF `e_machine` 集合：arm64* → 183（AArch64），x86_64 → 62。 */
+    private fun supportedElfMachines(): Set<Int> {
+        val machines = mutableSetOf<Int>()
+        Build.SUPPORTED_ABIS.forEach { abi ->
+            when {
+                abi.startsWith("arm64") -> machines += ELF_MACHINE_AARCH64
+                abi == "x86_64" -> machines += ELF_MACHINE_X86_64
+            }
+        }
+        return machines
+    }
 }

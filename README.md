@@ -15,7 +15,7 @@ fuyuTD 把 Fuyu-Bot 的 **JNI 运行时**（`libfuyubotjni.so` + TDLib）随 APK
 
 ```bash
 # 1. 先把 Fuyu-Bot 内核产物放入指定目录（详见下文「构建前提」）
-unzip -o fuyubot-v0.1.2-android-jni-arm64-v8a.zip \
+unzip -o fuyubot-v0.1.9-android-jni-arm64-v8a.zip \
   -d app/src/main/assets/fuyubot-kernel
 
 # 2. 构建 APK
@@ -71,7 +71,7 @@ unzip -l app/build/outputs/apk/release/*.apk | grep assets/fuyubot-kernel
 │      │                                                                   │
 │  FuyuBotRuntime ── Native（JNI 绑定，package com.catmoecircle.fuyubot…） │
 │      │                    │                                              │
-│  KernelManager             │  System.load(libtdjson.so → libfuyubotjni.so)│
+│  KernelManager             │  System.load(依赖 → tdjson → fuyubotjni)   │
 │  assets/fuyubot-kernel ──► filesDir/fuyubot-kernel/                      │
 └───────────────────────────┼──────────────────────────────────────────────┘
                             ▼
@@ -82,9 +82,23 @@ unzip -l app/build/outputs/apk/release/*.apk | grep assets/fuyubot-kernel
 - 内核**不是**可执行文件，也不走 `jniLibs`：Android 10+ 禁止执行应用私有目录下的二进制，
   但允许 `System.load()` 加载同目录的 `.so`。因此内核放在 `assets/`，启动时整体复制到
   `filesDir/fuyubot-kernel/` 再加载，不需要 root，也不需要额外权限（仅 `INTERNET`）。
+- tdjson 是**动态依赖**形态（`DT_NEEDED = libssl.so / libcrypto.so / libc++_shared.so`）。
+  Android 的 linker 不认 `DT_RPATH`、也不去 `.so` 自己所在目录找依赖，所以 `Native` 在加载
+  `libtdjson.so` 之前会按 `libc++_shared → libcrypto → libssl` 的顺序预加载同目录的依赖
+  （旧静态包没有这些文件时自动跳过）。自建宿主漏了这一步，首次 `System.load` 就会
+  `UnsatisfiedLinkError: library "libssl.so" not found`。
+- 内核只发 `arm64-v8a` / `x86_64`：`build.gradle.kts` 用 `abiFilters` 声明支持的 ABI，
+  `KernelManager` 还会读主库 ELF 的 `e_machine` 与 `Build.SUPPORTED_ABIS` 比对，
+  装错 ABI 的包在「安装内核」阶段就报错，而不是等到 `dlopen` 失败。
 - 除内核本体外，TDLib 数据、日志和用户插件都放在应用专属外置存储
   `Android/data/<包名>/files/`，用户可直接查看和调整。外置插件在每次启动内核前同步到
   `filesDir/fuyubot-runtime-plugins/` 的私有只读副本，避免从外置存储直接 `dlopen`。
+- **为什么这些目录放外置存储**：`fuyubot.toml`、TDLib 数据、日志和插件需要让用户直接
+  查看、编辑和整份替换（例如把桌面版已经调好的 `fuyubot.toml` 拷进来）。所以传给内核的
+  `root` 是 `filesDir/fuyubot-runtime`——一个指向 `Android/data/<包名>/files` 的符号链接：
+  内核看到的仍是私有路径，内容却对用户可写；`data_dir` / `plugin_dir` 再按绝对路径显式
+  传给内核（内核接受相对 `root` 或绝对路径）。内核升级只清空 `filesDir/fuyubot-kernel/`，
+  这些目录不受影响。
 - JNI 绑定是**运行期**的：内核在 `JNI_OnLoad` 中用 `RegisterNatives` 按类名 / 方法名绑定
   `com.catmoecircle.fuyubot.runtime.Native`。因此该绑定类**必须**被 R8 保留
   （见 `app/proguard-rules.pro`），否则第一次调用就会抛 `UnsatisfiedLinkError`。
@@ -98,10 +112,10 @@ unzip -l app/build/outputs/apk/release/*.apk | grep assets/fuyubot-kernel
 | 项 | 值 |
 | --- | --- |
 | 上游仓库 | <https://github.com/CatMoeCircle/Fuyu-Bot> |
-| 内置内核版本 | 与 App 使用同一个 Release tag；正式构建时写入 `CURRENT_KERNEL_VERSION` |
+| 内置内核版本 | 当前本地内置 `0.1.9`；正式构建由上游流程写入 `CURRENT_KERNEL_VERSION` |
 | JNI ABI | `1`（运行时校验，见 `Native.ABI_VERSION`） |
 | 插件 ABI | `6`（0.1.4 起；插件商店按它挑可装版本，见 `CURRENT_PLUGIN_ABI`） |
-| TDLib | `1.8.69`（commit `0e88653dcbf4e44c73cb655a05b58cd749a91169`） |
+| TDLib | `1.8.70`（commit `23383aef218a3123f02b744bfa91bde21056a814`） |
 | 目标 ABI | `arm64-v8a`（真机）/ `x86_64`（模拟器） |
 
 上游 Android 交付物是一个**只有 `.so` 的 JNI 包**（不是 APK、也不是可执行文件）：
@@ -187,14 +201,14 @@ app/src/main/assets/fuyubot-kernel/
 ```bash
 # Git Bash / WSL / Linux / macOS
 mkdir -p app/src/main/assets/fuyubot-kernel
-unzip -o fuyubot-v0.1.2-android-jni-arm64-v8a.zip \
+unzip -o fuyubot-v0.1.9-android-jni-arm64-v8a.zip \
   -d app/src/main/assets/fuyubot-kernel
 ```
 
 ```powershell
 # PowerShell
 New-Item -ItemType Directory -Force app\src\main\assets\fuyubot-kernel | Out-Null
-Expand-Archive -Force fuyubot-v0.1.2-android-jni-arm64-v8a.zip `
+Expand-Archive -Force fuyubot-v0.1.9-android-jni-arm64-v8a.zip `
   app\src\main\assets\fuyubot-kernel
 ```
 
@@ -227,7 +241,7 @@ test -f app/src/main/assets/fuyubot-kernel/libfuyubotjni.so \
 4. 解压得到的 `dist/fuyubot-<版本>-android-jni-arm64-v8a.zip` 就是内核包，
    按上一节放入 `app/src/main/assets/fuyubot-kernel/`。
 
-> 该工作流需要 TDLib 1.8.69 的 Android 产物；优先取 `TDLib-v1.8.69` Release 上的
+> 该工作流需要 TDLib 1.8.70 的 Android 产物；优先取 `TDLib-v1.8.70` Release 上的
 > `TDLib-android-aarch64`，取不到会回退到最近一次成功的 `build-tdlib` 运行。
 
 ### 方式二：本地从源码构建
@@ -238,11 +252,11 @@ test -f app/src/main/assets/fuyubot-kernel/libfuyubotjni.so \
 
 | 项 | 要求 |
 | --- | --- |
-| 宿主系统 | Linux / macOS（Windows 请用 WSL2 或 GitHub Actions；上游脚本拒绝在 MINGW 下交叉编译） |
+| 宿主系统 | Linux / macOS / Windows。Windows 可直接用 **Windows 版 NDK** 交叉编译：linker 指到 `clang.exe` 并补 `--target=aarch64-linux-android21`（NDK 的 `*-clang.cmd` 是批处理，rustc 不能直接当 linker），不必用 WSL |
 | Rust | 1.99+（Edition 2024），`rustup target add aarch64-linux-android` |
 | Android NDK | `28.2.13676358`（r28c）；**WSL 里要装 Linux 版 NDK**，Windows 版 NDK 不含 `linux-x86_64` 工具链 |
 | 其他 | Python 3、`zip`、`cmake`、`ninja`、`gperf`、`g++`、`perl`（编 TDLib 用） |
-| TDLib | 1.8.69 / `0e88653dcbf4e44c73cb655a05b58cd749a91169` |
+| TDLib | 1.8.70 / `23383aef218a3123f02b744bfa91bde21056a814` |
 
 #### 步骤
 
@@ -254,17 +268,17 @@ chmod +x .github/scripts/*.sh
 rustup target add aarch64-linux-android
 
 # 2) 准备 TDLib 的 Android 产物（目录需含 libtdjson.so 及其依赖 .so）
-#    方式 A：从 TDLib-v1.8.69 Release 下载 Android 资产，解压到
-#            .tdlib-cache/1.8.69/android-aarch64/
+#    方式 A：从 TDLib-v1.8.70 Release 下载 Android 资产，解压到
+#            .tdlib-cache/1.8.70/android-aarch64/
 #    方式 B：本地交叉编译（首次需先做一次 host 构建，耗时较长）
 git clone https://github.com/tdlib/td.git td-src
-git -C td-src fetch --depth 1 origin 0e88653dcbf4e44c73cb655a05b58cd749a91169
-git -C td-src checkout --detach 0e88653dcbf4e44c73cb655a05b58cd749a91169
+git -C td-src fetch --depth 1 origin 23383aef218a3123f02b744bfa91bde21056a814
+git -C td-src checkout --detach 23383aef218a3123f02b744bfa91bde21056a814
 export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
 export ANDROID_API_LEVEL=21
 .github/scripts/build-tdlib-android.sh "$PWD/td-src" "$PWD/out" arm64-v8a
-mkdir -p .tdlib-cache/1.8.69/android-aarch64
-cp -a out/tdjson/. .tdlib-cache/1.8.69/android-aarch64/
+mkdir -p .tdlib-cache/1.8.70/android-aarch64
+cp -a out/tdjson/. .tdlib-cache/1.8.70/android-aarch64/
 
 # 3) 交叉编译 JNI 运行时与三个内置插件
 toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
@@ -281,11 +295,23 @@ cargo build --release --target aarch64-linux-android \
 # 4) 打包（与 CI 同一脚本，产物结构即上文的 JNI 包）
 .github/scripts/package-fuyubot-jni.sh \
   aarch64-linux-android arm64-v8a \
-  1.8.69 0e88653dcbf4e44c73cb655a05b58cd749a91169 \
-  dist "$PWD/.tdlib-cache/1.8.69/android-aarch64" \
-  fuyubot-v0.1.2-android-jni-arm64-v8a
-# → dist/fuyubot-v0.1.2-android-jni-arm64-v8a.zip
+  1.8.70 23383aef218a3123f02b744bfa91bde21056a814 \
+  dist "$PWD/.tdlib-cache/1.8.70/android-aarch64" \
+  fuyubot-v0.1.9-android-jni-arm64-v8a
+# → dist/fuyubot-v0.1.9-android-jni-arm64-v8a.zip
 ```
+
+> **Windows 原生交叉编译**（不需要 WSL）：linker 用 NDK 的 `clang.exe` 并补 `--target`，
+> 16KB 页对齐也一起加：
+>
+> ```powershell
+> $NDK = "D:\Android\sdk\ndk\28.2.13676358"
+> $TC  = "$NDK\toolchains\llvm\prebuilt\windows-x86_64"
+> $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = "$TC\bin\clang.exe"
+> $env:RUSTFLAGS = "-C link-arg=--target=aarch64-linux-android21 -C link-arg=-Wl,-z,max-page-size=16384"
+> cargo build --release --target aarch64-linux-android -p fuyubot-android `
+>   -p fuyubot-plugin-start -p fuyubot-plugin-help -p fuyubot-plugin-manage
+> ```
 
 打包脚本会自动校验：ELF 类型必须是共享库、机器码与架构一致、16KB 页对齐、
 导出符号齐全、JNI 绑定类名存在，以及 `DT_NEEDED` 只依赖 bionic 的系统库。
@@ -297,7 +323,7 @@ cargo build --release --target aarch64-linux-android \
 最后把产物放进指定目录：
 
 ```bash
-unzip -o dist/fuyubot-v0.1.2-android-jni-arm64-v8a.zip \
+unzip -o dist/fuyubot-v0.1.9-android-jni-arm64-v8a.zip \
   -d /path/to/fuyuTD/app/src/main/assets/fuyubot-kernel
 ```
 
@@ -372,7 +398,7 @@ unzip -l app/build/outputs/apk/release/*.apk \
 ## 首次使用
 
 1. 安装并打开 App。首次启动会把 `assets/fuyubot-kernel/` 复制到
-   `filesDir/fuyubot-kernel/`（约 48 MB），首页启动按钮上显示安装进度。
+   `filesDir/fuyubot-kernel/`（约 65 MB），首页启动按钮上显示安装进度。
 2. 在配置弹窗中填写 Telegram 的 `api_id` / `api_hash`
    （在 <https://my.telegram.org> 申请）；想跑 Bot 就再填 `bot_token`，
    留空则走手机号 / 验证码 / 两步验证登录。配置会写入
@@ -433,6 +459,9 @@ App 和内核按同一个 Release tag 绑定发布。正式构建时，上游发
 无论内核是否重装，覆盖安装后都会把资产里的官方插件按新版本重写一遍（用户插件不受影响）。
 开发调试时若改了内核但版本号没变，需要清除 App 数据或重装应用才会重装内核。
 
+本地直接构建时，仓库里预置的是 **`CURRENT_KERNEL_VERSION = "0.1.9"` / `versionName = "0.1.9"` /
+`versionCode = 10999`**（与 0.1.9 内核、TDLib 1.8.70 配套）；正式 Release 仍由上游流程按 tag 覆盖这三处。
+
 ---
 
 ## 常见问题
@@ -449,6 +478,18 @@ App 和内核按同一个 Release tag 绑定发布。正式构建时，上游发
 **Q：`java.lang.UnsatisfiedLinkError` / `dlopen failed: library ... not found`？**
 依次检查：内核文件是否齐全（尤其 `libc++_shared.so`、`libcrypto.so`、`libssl.so`）；
 ABI 是否与设备一致；Release 包是否保留了 `Native` 绑定类（见 `app/proguard-rules.pro`）。
+
+内核包的 tdjson 是动态依赖形态时，宿主必须先按 `libc++_shared → libcrypto → libssl`
+预加载同目录依赖、再 load `libtdjson.so`（本 App 由 `Native.PRELOAD_ORDER` 完成）。
+自建宿主漏了这一步，就会报 `dlopen failed: library "libssl.so" not found`。
+
+**Q：安装内核时报「内核 ABI 与设备不匹配」？**
+`assets/fuyubot-kernel/` 里放的是另一个 ABI 的内核包（例如把 `x86_64` 的包装进了真机 APK）。
+`KernelManager` 会读主库 ELF 的 `e_machine` 与 `Build.SUPPORTED_ABIS` 比对，换回对应 ABI 的包即可。
+
+**Q：运行中把日志级别调成 `trace`，重启后又回到 `info`？**
+这是预期行为：运行期调级只写 `<root>/.fuyubot/log-level`，`KernelManager` 每次启动内核前会清掉它
+（与桌面 CLI 起新实例时的行为一致），持久级别以 `fuyubot.toml` 的 `[plugins].log_level` 为准。
 
 **Q：Android 15 / 16KB 页设备上加载内核崩溃？**
 内核 `.so` 必须按 16KB 页对齐构建。用上游 CI 产物，或本地构建时加
