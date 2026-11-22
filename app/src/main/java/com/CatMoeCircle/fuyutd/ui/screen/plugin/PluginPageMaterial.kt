@@ -208,11 +208,17 @@ private fun InstalledCardMaterial(
     onUpdate: (InstalledPluginItem) -> Unit,
 ) {
     val installed = item.installed
-    // 名称 / 简介优先用商城索引；断网或本地导入的插件回退到 plugin.json 里的信息。
-    val name = item.info?.name.orEmpty().ifBlank { installed.name }.ifBlank { installed.id }
-    val version = installed.version.ifBlank { item.info?.latest.orEmpty() }
-    val summary = item.info?.summary.orEmpty().ifBlank { installed.summary }
     val kernel = item.kernel
+    // 名称 / 简介优先用商城索引；断网或本地导入的插件回退到 plugin.json 里的信息，
+    // 最后回退到内核报告里的展示元数据（`display_name` / `description`）。
+    val name = item.info?.name.orEmpty()
+        .ifBlank { installed.name }
+        .ifBlank { kernel?.displayName.orEmpty() }
+        .ifBlank { installed.id }
+    val version = installed.version.ifBlank { item.info?.latest.orEmpty() }
+    val summary = item.info?.summary.orEmpty()
+        .ifBlank { installed.summary }
+        .ifBlank { kernel?.description.orEmpty() }
     val pendingConfirm = item.confirmUninstall
     val struck = installed.pendingUninstall || pendingConfirm
     val textDecoration = if (struck) TextDecoration.LineThrough else null
@@ -538,7 +544,8 @@ private fun KernelOrphanCardMaterial(items: List<KernelPluginInfo>) {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = plugin.name.ifBlank { plugin.file },
+                            text = plugin.displayName.ifBlank { plugin.name }
+                                .ifBlank { plugin.file },
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -547,6 +554,16 @@ private fun KernelOrphanCardMaterial(items: List<KernelPluginInfo>) {
                         )
                         Spacer(Modifier.width(6.dp))
                         KernelStateBadgeMaterial(state = plugin.state)
+                    }
+                    if (plugin.description.isNotBlank()) {
+                        Text(
+                            text = plugin.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Text(
                         text = stringResource(R.string.plugin_kernel_file, plugin.file),

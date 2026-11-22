@@ -97,6 +97,10 @@ data class KernelPluginInfo(
     val name: String,
     /** 插件 manifest 里的版本；没写版本时为空串。 */
     val version: String,
+    /** 插件清单里的展示名（`plugin.json` 的 `name`）；老插件为空串，展示时回退到 [name]。 */
+    val displayName: String,
+    /** 插件清单里的一句话介绍（`plugin.json` 的 `description`）；空串表示没提供。 */
+    val description: String,
     /** 插件编进去的 ABI 版本。 */
     val abiVersion: Int,
     val state: KernelPluginState,
@@ -614,6 +618,8 @@ private fun parsePluginReport(json: String): KernelPluginReport? = runCatching {
                     KernelPluginInfo(
                         name = item.optString("name"),
                         version = item.optString("version"),
+                        displayName = item.optString("display_name"),
+                        description = item.optString("description"),
                         abiVersion = item.optInt("abi_version"),
                         state = KernelPluginState.fromString(item.optString("state")),
                         inject = stringList(item.optJSONArray("inject")),
