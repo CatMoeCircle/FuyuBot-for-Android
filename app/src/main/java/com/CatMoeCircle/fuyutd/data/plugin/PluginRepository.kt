@@ -7,6 +7,17 @@ import java.net.URI
 import java.net.URL
 
 /**
+ * 插件 README 的正文 + 它自己的地址。
+ *
+ * README 里的图片通常写成相对路径（`![预览](preview.png)`），界面层需要 README 的地址
+ * 才能把这些路径解析成 raw.githubusercontent 上的真实地址。
+ */
+data class PluginReadme(
+    val markdown: String,
+    val url: String,
+)
+
+/**
  * 读取插件商城索引 `index.json` 与每个插件的明细分片。
  *
  * schema 2 是「轻索引 + 明细分片」：主文件只有列表字段，选中插件时再拉
@@ -32,16 +43,47 @@ class PluginRepository {
         }
 
     /**
-     * 拉取插件仓库首页（README）的 Markdown 原文。
+     * 拉取**插件自己的** README（不是仓库首页那份统一介绍）。
      *
-     * 按 `raw.githubusercontent.com/<repo>/HEAD/README.md` 尝试；失败（404 等）返回 null，
-     * 由调用方回落到索引里的 `description` 字段。
+     * 一个仓库有多个插件时，文档在插件目录下（例如 `crates/fuyubot-plugin-adblock/README.md`）：
+     * 优先用索引 `homepage` 指向的目录（`…/tree/<ref>/<path>`），没有目录信息时按插件 id
+     * 的末段猜常见布局（`fuyubot.adblock` → `crates/fuyubot-plugin-adblock`）。
+     * 全部取不到返回 null，调用方回落到分片里的 `description`。
+     *
+     * 返回正文的同时带上命中地址：[PluginReadme.url] 是 README 自己的 raw 地址，界面层拿
+     * 它当 base URL，README 里的相对图片路径才能正确解析。
      */
-    suspend fun fetchReadme(repo: String): String? = withContext(Dispatchers.IO) {
-        val path = repo.trim().trimEnd('/')
-        if (path.isEmpty()) return@withContext null
-        runCatching { request("https://raw.githubusercontent.com/$path/HEAD/README.md") }
-            .getOrNull()
+    suspend fun fetchPluginReadme(info: PluginInfo): PluginReadme? = withContext(Dispatchers.IO) {
+        for (url in pluginReadmeUrls(info)) {
+            val text = runCatching { request(url) }.getOrNull()
+            if (!text.isNullOrBlank()) return@withContext PluginReadme(text, url)
+        }
+        null
+    }
+
+    /** 插件 README 的候选地址：先 `homepage` 指的目录，再按 id 末段猜的目录；每个目录试两种大小写。 */
+    private fun pluginReadmeUrls(info: PluginInfo): List<String> {
+        val repo = info.repo.trim().trimEnd('/')
+        if (repo.isEmpty() || !repo.contains('/')) return emptyList()
+        val name = info.id.substringAfterLast('.').ifBlank { info.id }
+        val dirs = buildList {
+            homepageDir(info.homepage, repo)?.let(::add)
+            add("crates/fuyubot-plugin-$name")
+            add("crates/$name")
+        }.distinct()
+        return dirs.flatMap { dir ->
+            listOf(
+                "https://raw.githubusercontent.com/$repo/HEAD/$dir/README.md",
+                "https://raw.githubusercontent.com/$repo/HEAD/$dir/readme.md",
+            )
+        }
+    }
+
+    /** `https://github.com/<owner>/<repo>/tree/<ref>/<path>` → `<path>`；不是目录地址返回 null。 */
+    private fun homepageDir(homepage: String, repo: String): String? {
+        val prefix = "https://github.com/$repo/tree/"
+        if (!homepage.startsWith(prefix, ignoreCase = true)) return null
+        return homepage.substring(prefix.length).substringAfter('/', "").trim('/').ifEmpty { null }
     }
 
     /** 分片地址相对索引地址解析；绝对地址必须是 HTTPS。 */

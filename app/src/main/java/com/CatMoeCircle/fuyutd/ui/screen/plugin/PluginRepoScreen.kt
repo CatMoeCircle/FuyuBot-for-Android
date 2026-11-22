@@ -73,6 +73,7 @@ fun PluginRepoScreen(
         PluginRepoDetailDialog(
             item = detailItem,
             markdown = uiState.detailMarkdown,
+            markdownBaseUrl = uiState.detailMarkdownBaseUrl,
             installed = detailItem.installed,
             onDismiss = actions.onDismissDetail,
             onInstall = {

@@ -218,49 +218,68 @@ class PluginViewModel(
     }
 
     /**
-     * 打开插件详情弹窗：先展示 description 保底，再异步拉取明细分片与仓库 README。
+     * 打开插件详情弹窗：先展示索引里的 description / summary 保底，再异步拉取明细分片与
+     * 插件自己的 README。
      *
-     * 新版索引是轻索引，列表项没有描述和版本表，所以要在这里补一次分片请求；
-     * 分片回来后更新弹窗（描述 / 版本）与商城列表。
+     * 新版索引是轻索引，列表项没有描述和版本表，所以要在这里补一次分片请求。
+     * 正文优先用插件目录下的 README（一个仓库多个插件时按插件区分），拉不到才回落到
+     * 分片里的 `description`。
      */
     fun openDetail(item: RepoPluginItem) {
         val fallback = item.info.description.ifBlank { item.info.summary }
         _uiState.update {
-            it.copy(detailItem = item, detailMarkdown = fallback.ifBlank { null })
+            it.copy(
+                detailItem = item,
+                detailMarkdown = fallback.ifBlank { null },
+                detailMarkdownBaseUrl = null,
+            )
         }
         ensureDetail(
             info = item.info,
             onLoaded = { detail ->
+                val doc = detail.description
                 _uiState.update { state ->
                     val current = state.detailItem
                     if (current?.info?.id != detail.id) return@update state
-                    // README 还没回来时先用分片里的 description 顶上。
-                    val markdown = state.detailMarkdown
-                        ?.takeIf { it != fallback && it.isNotBlank() }
-                        ?: detail.description.ifBlank { detail.summary }.ifBlank { null }
                     state.copy(
                         detailItem = current.copy(
                             info = detail,
                             deviceSupported = detail.supportsDevice(),
                         ),
-                        detailMarkdown = markdown,
+                        detailMarkdown = doc.ifBlank { fallback }.ifBlank { null },
+                        detailMarkdownBaseUrl = null,
                     )
                 }
+                // 分片里的 description 只是简介；正文用插件目录下的 README（拉到再替换）。
+                loadPluginReadme(detail)
             },
+            onError = { loadPluginReadme(item.info) },
         )
-        val repo = item.info.repo
+    }
+
+    /**
+     * 拉插件自己的 README（插件目录下那份）替换正文；拉不到就保留分片里的 `description`。
+     *
+     * 仓库首页的统一介绍不是插件文档，不再使用。
+     */
+    private fun loadPluginReadme(info: PluginInfo) {
+        val repo = info.repo
         if (repo.isBlank()) return
         viewModelScope.launch {
-            val readme = repository.fetchReadme(repo)
-            if (readme != null && _uiState.value.detailItem?.info?.id == item.info.id) {
-                _uiState.update { it.copy(detailMarkdown = readme) }
+            val readme = repository.fetchPluginReadme(info) ?: return@launch
+            if (_uiState.value.detailItem?.info?.id != info.id) return@launch
+            // README 里的图片多写成相对路径，把 README 自己的地址一起交给界面当 base URL。
+            _uiState.update {
+                it.copy(detailMarkdown = readme.markdown, detailMarkdownBaseUrl = readme.url)
             }
         }
     }
 
     /** 关闭插件详情弹窗。 */
     fun dismissDetail() {
-        _uiState.update { it.copy(detailItem = null, detailMarkdown = null) }
+        _uiState.update {
+            it.copy(detailItem = null, detailMarkdown = null, detailMarkdownBaseUrl = null)
+        }
     }
 
     /** 展开 / 收起一张商城插件卡。 */

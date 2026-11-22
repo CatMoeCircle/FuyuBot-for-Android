@@ -44,7 +44,9 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 /**
  * 插件仓库详情弹窗：Markdown 正文 + 底部取消 / 安装按钮。
  *
- * 正文优先展示仓库首页 README，取不到时回落到索引里的 `description`。
+ * 正文优先展示插件目录下的 README（一个仓库多个插件时按插件区分）；取不到时回落到
+ * 明细分片里的 `description`。
+ * README 里的图片多写成相对路径，按 [markdownBaseUrl] 解析成真实地址。
  * 正文按内容自然高度渲染：短内容保持紧凑，长内容撑到「当前窗口可用高度的比例」后
  * 由 [MarkdownView] 内部滚动，避免把弹窗挤出屏幕。只有当前设备支持该插件时才显示
  * 「安装」按钮；已安装则显示「卸载」。
@@ -53,6 +55,7 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 fun PluginRepoDetailDialog(
     item: RepoPluginItem?,
     markdown: String?,
+    markdownBaseUrl: String?,
     installed: InstalledPlugin?,
     onDismiss: () -> Unit,
     onInstall: () -> Unit,
@@ -66,6 +69,7 @@ fun PluginRepoDetailDialog(
         UiMode.Miuix -> MiuixRepoDetailDialog(
             title = current.info.name,
             markdown = markdown,
+            markdownBaseUrl = markdownBaseUrl,
             deviceSupported = deviceSupported,
             supportedPlatforms = supportedPlatforms,
             installed = installed,
@@ -77,6 +81,7 @@ fun PluginRepoDetailDialog(
         UiMode.Material -> MaterialRepoDetailDialog(
             title = current.info.name,
             markdown = markdown,
+            markdownBaseUrl = markdownBaseUrl,
             deviceSupported = deviceSupported,
             supportedPlatforms = supportedPlatforms,
             installed = installed,
@@ -105,6 +110,7 @@ private fun markdownMaxHeight(): Dp {
 private fun MiuixRepoDetailDialog(
     title: String,
     markdown: String?,
+    markdownBaseUrl: String?,
     deviceSupported: Boolean,
     supportedPlatforms: List<String>,
     installed: InstalledPlugin?,
@@ -125,6 +131,7 @@ private fun MiuixRepoDetailDialog(
                     // weight(fill = false)：正文最多吃掉按钮之上的剩余空间，不会把按钮挤出弹窗。
                     MarkdownView(
                         markdown = markdown,
+                        baseUrl = markdownBaseUrl,
                         modifier = Modifier.weight(1f, fill = false),
                         maxHeight = markdownMaxHeight(),
                     )
@@ -197,6 +204,7 @@ private fun MiuixRepoDetailDialog(
 private fun MaterialRepoDetailDialog(
     title: String,
     markdown: String?,
+    markdownBaseUrl: String?,
     deviceSupported: Boolean,
     supportedPlatforms: List<String>,
     installed: InstalledPlugin?,
@@ -219,6 +227,7 @@ private fun MaterialRepoDetailDialog(
                     // weight(fill = false)：正文最多吃掉按钮之上的剩余空间，不会把按钮挤出弹窗。
                     MarkdownView(
                         markdown = markdown,
+                        baseUrl = markdownBaseUrl,
                         modifier = Modifier.weight(1f, fill = false),
                         maxHeight = markdownMaxHeight(),
                     )

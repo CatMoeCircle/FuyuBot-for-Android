@@ -32,10 +32,14 @@ import org.commonmark.renderer.html.HtmlRenderer
  * 时序导致内容不可见。
  *
  * 高度测量不能只做一次：`onPageFinished` 触发时文档通常还没排版完，`contentHeight` 会等于
- * 当前视口高度，长正文因此会被压成 [minHeight] 那一小块。改为在 [pollContentHeight] 里轮询
- * 到高度稳定再回报。
+ * 当前视口高度，长正文因此会被压成 [minHeight] 那一小块；README 里的图片是网络资源，更会
+ * 在 `onPageFinished` 之后才把文档撑高。改为在 [measureContentHeight] 里轮询一小段窗口，
+ * 内容一变高就回报。
  *
  * @param maxHeight 内容撑开的上限，由调用方按可用空间动态给出。
+ * @param baseUrl 正文自身的地址（例如 README 的 raw 地址）。README 里的图片多写成相对路径
+ *   （`![预览](preview.png)`），只有给了 base URL，WebView 才能把它们解析成真实地址；
+ *   null 表示正文没有来源地址（例如回落到纯文本描述）。
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -44,13 +48,16 @@ fun MarkdownView(
     modifier: Modifier = Modifier,
     minHeight: Dp = 120.dp,
     maxHeight: Dp = 480.dp,
+    baseUrl: String? = null,
 ) {
     val dark = isInDarkTheme()
     // 刻意不带 key：WebViewClient 只在 factory 里创建一次，若按 markdown 做 key，
     // 内容变化后 client 会写进旧的 state，新内容就永远停在 minHeight。
     var measuredHeight by remember { mutableStateOf<Dp?>(null) }
+    // 新一轮测量会作废旧的一轮，避免多次轮询各写各的高度。
+    val pollToken = remember { HeightPollToken() }
     // 正文变化时先回到 minHeight，等新内容测量完成再撑开。
-    LaunchedEffect(markdown) { measuredHeight = null }
+    LaunchedEffect(markdown, baseUrl) { measuredHeight = null }
 
     val html = remember(markdown, dark) {
         val parser = Parser.builder()
@@ -79,6 +86,9 @@ fun MarkdownView(
     val upper = maxOf(minHeight, maxHeight)
     val height = (measuredHeight ?: minHeight).coerceIn(minHeight, upper)
 
+    // 正文或来源地址变化时才重新装载，避免同一页被重复加载（图片会被拉两次）。
+    val page = remember(html, baseUrl) { RenderedPage(html, baseUrl) }
+
     AndroidView(
         modifier = modifier
             .fillMaxWidth()
@@ -93,53 +103,62 @@ fun MarkdownView(
                 settings.allowContentAccess = false
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
-                        view?.pollContentHeight { cssPx -> measuredHeight = cssPx.dp }
+                        view?.measureContentHeight(pollToken) { cssPx -> measuredHeight = cssPx.dp }
                     }
                 }
-                loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                // baseUrl 决定相对图片路径能否解析成真实地址；正文没有来源地址时保持 null。
+                // 先记下已装载的这一页，紧随其后的 update 就不会再重复加载一遍。
+                tag = page
+                loadDataWithBaseURL(page.baseUrl, page.html, "text/html", "utf-8", null)
             }
         },
         update = { webView ->
-            if (webView.tag != html) {
-                webView.tag = html
-                webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+            if (webView.tag != page) {
+                webView.tag = page
+                webView.loadDataWithBaseURL(page.baseUrl, page.html, "text/html", "utf-8", null)
             }
         },
     )
 }
 
+/** 内容高度测量的取消令牌：新开一轮测量时让上一轮自己停下。 */
+private class HeightPollToken {
+    var generation = 0
+}
+
+/** 已装载的一页：正文 HTML + 它的来源地址，两者都没变就不用重新加载。 */
+private data class RenderedPage(val html: String, val baseUrl: String?)
+
 /**
- * 轮询 `contentHeight` 直到连续两次采样一致（或超时）后回报最终值。
+ * 在一小段窗口内反复采样 `contentHeight`，每次变大就回报一次。
  *
  * `contentHeight` 是 CSS 像素、且与视口宽度有关的文档高度；`onPageFinished` 时它往往还是
- * 视口高度，排版与图片撑开发生在之后的若干帧里，所以必须多采几次。
+ * 视口高度，排版与图片撑开发生在之后的若干帧里，所以必须多采几次。只回报变高的值：正文与
+ * 图片只会把文档撑高，用偏小的高度去缩弹窗会把已经排好的内容挤回滚动区。
  */
-private fun WebView.pollContentHeight(onMeasured: (Int) -> Unit) {
+private fun WebView.measureContentHeight(token: HeightPollToken, onMeasured: (Int) -> Unit) {
+    val generation = ++token.generation
     var attempt = 0
-    var last = 0
-    var stable = 0
+    var reported = 0
 
     fun sample() {
+        if (generation != token.generation) return
         val height = contentHeight
-        if (height > 0 && height == last) stable++ else stable = 0
-        if (height > 0) last = height
-        if (stable >= CONTENT_HEIGHT_STABLE_SAMPLES || ++attempt >= CONTENT_HEIGHT_MAX_ATTEMPTS) {
-            if (last > 0) onMeasured(last)
-            return
+        if (height > reported) {
+            reported = height
+            onMeasured(height)
         }
+        if (++attempt >= CONTENT_HEIGHT_MAX_ATTEMPTS) return
         postDelayed({ sample() }, CONTENT_HEIGHT_POLL_MS)
     }
 
     sample()
 }
 
-/** 连续多少次采样相同才认为高度稳定。 */
-private const val CONTENT_HEIGHT_STABLE_SAMPLES = 2
-
 /** 采样总次数上限，约 [CONTENT_HEIGHT_MAX_ATTEMPTS] × [CONTENT_HEIGHT_POLL_MS]。 */
-private const val CONTENT_HEIGHT_MAX_ATTEMPTS = 12
+private const val CONTENT_HEIGHT_MAX_ATTEMPTS = 30
 
-private const val CONTENT_HEIGHT_POLL_MS = 60L
+private const val CONTENT_HEIGHT_POLL_MS = 120L
 
 private fun buildHtml(body: String, dark: Boolean): String {
     val bg = if (dark) "transparent" else "transparent"
@@ -198,7 +217,7 @@ private fun buildHtml(body: String, dark: Boolean): String {
             table { border-collapse: collapse; margin: 8px 0; display: block; overflow-x: auto; }
             th, td { border: 1px solid $border; padding: 6px 10px; }
             th { background: $codeBg; font-weight: 600; }
-            img { max-width: 100%; }
+            img { max-width: 100%; height: auto; vertical-align: middle; }
             ul, ol { padding-left: 24px; margin: 8px 0; }
             hr { border: none; border-top: 1px solid $border; margin: 16px 0; }
             del { color: $muted; }
