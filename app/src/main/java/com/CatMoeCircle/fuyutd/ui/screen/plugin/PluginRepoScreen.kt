@@ -51,6 +51,11 @@ fun PluginRepoScreen(
         onToggleRepoSortByName = viewModel::toggleRepoSortByName,
         onOpenDetail = viewModel::openDetail,
         onDismissDetail = viewModel::dismissDetail,
+        onDismissInstallDependency = viewModel::dismissInstallDependencyDialog,
+        onInstallOnlyTarget = viewModel::installOnlyTarget,
+        onInstallWithDependencies = viewModel::installWithDependencies,
+        onDismissUninstallDependency = viewModel::dismissUninstallDependencyDialog,
+        onConfirmUninstallDependency = viewModel::confirmUninstallDependency,
     )
     val onBack = { navigator.pop() }
     val onOpenVersions: (RepoPluginItem) -> Unit = { item ->
@@ -92,7 +97,23 @@ fun PluginRepoScreen(
     PluginUninstallDialog(
         pending = uninstallTarget,
         visible = uninstallTarget != null,
+        dependents = uiState.uninstallDialogDependents,
         onDismiss = viewModel::dismissUninstallDialog,
         onConfirm = viewModel::confirmUninstall,
+    )
+
+    // 安装依赖确认：列出依赖插件，可选「只装当前」或「一键安装」。
+    PluginInstallDependencyDialog(
+        state = uiState.installDependencyDialog,
+        onDismiss = actions.onDismissInstallDependency,
+        onInstallOnly = actions.onInstallOnlyTarget,
+        onInstallAll = actions.onInstallWithDependencies,
+    )
+
+    // 内核运行中卸载被依赖的插件：先提示依赖方，确认后再走「待卸载」。
+    PluginUninstallDependencyDialog(
+        state = uiState.uninstallDependencyDialog,
+        onDismiss = actions.onDismissUninstallDependency,
+        onConfirm = actions.onConfirmUninstallDependency,
     )
 }

@@ -265,6 +265,32 @@ private fun InstalledCardMaterial(
                 )
             }
 
+            // 依赖缺失提示：依赖的插件被卸载 / 停用后，卡片上直接说清楚缺的是谁。
+            if (item.missingDepends.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(
+                        R.string.plugin_dependency_missing_hard,
+                        item.missingDepends.joinToString("、"),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    textDecoration = textDecoration,
+                )
+            }
+            if (item.missingOptionalDepends.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(
+                        R.string.plugin_dependency_missing_soft,
+                        item.missingOptionalDepends.joinToString("、"),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textDecoration = textDecoration,
+                )
+            }
+
             // 更新失败：核心记下的错误原样提示一行，成功 / 再次更新时核心会清掉。
             val updateError = item.updateError
             if (updateError != null) {

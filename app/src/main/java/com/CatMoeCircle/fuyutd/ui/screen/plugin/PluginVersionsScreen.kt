@@ -31,12 +31,22 @@ fun PluginVersionsScreen(pluginId: String) {
     val actions = PluginVersionsActions(
         onBack = { navigator.pop() },
         onInstall = viewModel::installVersion,
+        onDismissInstallDependency = viewModel::dismissInstallDependencyDialog,
+        onInstallOnlyTarget = viewModel::installOnlyTarget,
+        onInstallWithDependencies = viewModel::installWithDependencies,
     )
 
     when (LocalUiMode.current) {
         UiMode.Miuix -> PluginVersionsMiuix(uiState, actions)
         UiMode.Material -> PluginVersionsMaterial(uiState, actions)
     }
+
+    PluginInstallDependencyDialog(
+        state = uiState.installDependencyDialog,
+        onDismiss = actions.onDismissInstallDependency,
+        onInstallOnly = actions.onInstallOnlyTarget,
+        onInstallAll = actions.onInstallWithDependencies,
+    )
 }
 
 /**
@@ -45,6 +55,12 @@ fun PluginVersionsScreen(pluginId: String) {
 data class PluginVersionsActions(
     val onBack: () -> Unit,
     val onInstall: (PluginVersion) -> Unit,
+    /** 关掉安装依赖确认框。 */
+    val onDismissInstallDependency: () -> Unit,
+    /** 依赖确认框里点「只装当前」。 */
+    val onInstallOnlyTarget: () -> Unit,
+    /** 依赖确认框里点「一键安装」。 */
+    val onInstallWithDependencies: () -> Unit,
 )
 
 /** 资产大小的人读格式。 */

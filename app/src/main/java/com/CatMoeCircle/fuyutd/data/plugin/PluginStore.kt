@@ -55,6 +55,12 @@ data class InstalledPlugin(
     val name: String = "",
     /** 目录包 `plugin.json` 里的简介；旧形态 / 读不到时为空串（不落盘）。 */
     val summary: String = "",
+    /** 目录包 `plugin.json` 里的硬依赖（`depends`）；旧形态 / 读不到时为空（不落盘）。 */
+    val depends: List<String> = emptyList(),
+    /** 目录包 `plugin.json` 里的软依赖（`optional_depends`）；旧形态 / 读不到时为空（不落盘）。 */
+    val optionalDepends: List<String> = emptyList(),
+    /** 目录包 `plugin.json` 里声明提供的服务名（`provides`）；旧形态 / 读不到时为空（不落盘）。 */
+    val provides: List<String> = emptyList(),
 )
 
 /**
@@ -168,6 +174,9 @@ object PluginStore {
                 name = info.name,
                 summary = info.summary,
                 version = plugin.version.ifBlank { info.version },
+                depends = info.depends,
+                optionalDepends = info.optionalDepends,
+                provides = info.provides,
             )
         }
         val registeredNames = registered.map { it.fileName }.toSet()
@@ -206,6 +215,9 @@ object PluginStore {
                             layout = PluginLayout.BUNDLE,
                             name = info.name,
                             summary = info.summary,
+                            depends = info.depends,
+                            optionalDepends = info.optionalDepends,
+                            provides = info.provides,
                         )
                     )
                 }
@@ -224,6 +236,9 @@ object PluginStore {
                         enabled = false,
                         name = info.name,
                         summary = info.summary,
+                        depends = info.depends,
+                        optionalDepends = info.optionalDepends,
+                        provides = info.provides,
                     )
                 )
             }
@@ -244,15 +259,29 @@ object PluginStore {
         val version: String = "",
         val name: String = "",
         val summary: String = "",
+        val depends: List<String> = emptyList(),
+        val optionalDepends: List<String> = emptyList(),
+        val provides: List<String> = emptyList(),
     )
 
     private fun readBundleInfo(dir: File): BundleInfo = runCatching {
         val json = JSONObject(File(dir, MANIFEST_FILE).readText())
+        fun stringList(key: String): List<String> {
+            val array = json.optJSONArray(key) ?: return emptyList()
+            return buildList {
+                for (index in 0 until array.length()) {
+                    array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }
         BundleInfo(
             version = json.optString("version"),
             name = json.optString("name"),
             // 插件清单用 `description` 放介绍；索引里的同义字段叫 summary。
             summary = json.optString("description"),
+            depends = stringList("depends"),
+            optionalDepends = stringList("optional_depends"),
+            provides = stringList("provides"),
         )
     }.getOrDefault(BundleInfo())
 

@@ -289,6 +289,32 @@ private fun InstalledCardMiuix(
                 )
             }
 
+            // 依赖缺失提示：依赖的插件被卸载 / 停用后，卡片上直接说清楚缺的是谁。
+            if (item.missingDepends.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(
+                        R.string.plugin_dependency_missing_hard,
+                        item.missingDepends.joinToString("、"),
+                    ),
+                    fontSize = 12.sp,
+                    color = colorScheme.error,
+                    textDecoration = textDecoration,
+                )
+            }
+            if (item.missingOptionalDepends.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(
+                        R.string.plugin_dependency_missing_soft,
+                        item.missingOptionalDepends.joinToString("、"),
+                    ),
+                    fontSize = 12.sp,
+                    color = colorScheme.onSurfaceVariantSummary,
+                    textDecoration = textDecoration,
+                )
+            }
+
             if (installed.pendingRestart || installed.pendingUninstall) {
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {

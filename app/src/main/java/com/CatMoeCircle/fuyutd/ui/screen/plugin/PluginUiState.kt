@@ -3,6 +3,7 @@ package com.CatMoeCircle.fuyutd.ui.screen.plugin
 import com.CatMoeCircle.fuyutd.data.kernel.KernelPluginInfo
 import com.CatMoeCircle.fuyutd.data.kernel.KernelSkippedPlugin
 import com.CatMoeCircle.fuyutd.data.plugin.InstalledPlugin
+import com.CatMoeCircle.fuyutd.data.plugin.PluginDependency
 import com.CatMoeCircle.fuyutd.data.plugin.PluginInfo
 import com.CatMoeCircle.fuyutd.data.plugin.PluginVersion
 
@@ -54,6 +55,42 @@ data class InstalledPluginItem(
     val updateProgress: Int? = null,
     /** 最近一次更新失败的错误；成功或未操作时为 null。 */
     val updateError: String? = null,
+    /** 已装且启用的插件里找不到的硬依赖（`depends`）；空表示都满足。 */
+    val missingDepends: List<String> = emptyList(),
+    /** 已装且启用的插件里找不到的软依赖（`optional_depends`）；空表示都满足。 */
+    val missingOptionalDepends: List<String> = emptyList(),
+)
+
+/**
+ * 安装依赖确认框的内容。
+ *
+ * [target] 是这次要装的插件（更新时是升级后的新版本）；[updateOf] 非 null 表示这是更新，
+ * 依赖装完后按更新流程替换它。「只装当前」只装 [target]，「一键安装」先装 [dependencies]
+ * 再装 [target]；[unresolved] 是商城里找不到对应插件的依赖名。
+ */
+data class InstallDependencyDialogState(
+    val target: RepoPluginItem,
+    val version: PluginVersion,
+    val dependencies: List<PluginDependency>,
+    val unresolved: List<String>,
+    val updateOf: InstalledPlugin? = null,
+)
+
+/** 卸载提示框里列出的「依赖它的插件」。 */
+data class DependentItem(
+    val id: String,
+    val name: String,
+    /** 命中的依赖名（插件 id 或服务名）。 */
+    val via: List<String>,
+    /** true = 硬依赖（`depends`），false = 软依赖（`optional_depends`）。 */
+    val hard: Boolean,
+)
+
+/** 内核运行中卸载前弹出的「被依赖」提示框内容。 */
+data class UninstallDependencyDialogState(
+    val target: InstalledPlugin,
+    val displayName: String,
+    val dependents: List<DependentItem>,
 )
 
 /**
@@ -100,10 +137,21 @@ data class PluginUiState(
     val uninstallPendingIds: Set<String> = emptySet(),
     /** 正在显示「确认卸载」弹窗的插件 id；null 表示弹窗没开。 */
     val uninstallDialogId: String? = null,
+    /** 安装前弹出的依赖确认框；null 表示没开。 */
+    val installDependencyDialog: InstallDependencyDialogState? = null,
+    /** 内核运行中卸载前弹出的「被依赖」提示框；null 表示没开。 */
+    val uninstallDependencyDialog: UninstallDependencyDialogState? = null,
+    /** 「确认卸载」弹窗里列出的、依赖它的已装插件（内核停止流程）。 */
+    val uninstallDialogDependents: List<DependentItem> = emptyList(),
     /** 详情弹窗当前展示的插件；null 表示未打开详情。 */
     val detailItem: RepoPluginItem? = null,
     /** 详情弹窗里展示的 Markdown 正文（README 或保底 description）。 */
     val detailMarkdown: String? = null,
+    /**
+     * 详情正文的来源地址：正文是 README 时是 README 的 raw 地址（相对图片按它解析），
+     * 回落到保底 description 时为 null。
+     */
+    val detailMarkdownBaseUrl: String? = null,
     /**
      * 「所有版本」页当前展示的插件；null 表示没打开版本页。
      *
@@ -145,4 +193,16 @@ data class PluginScreenActions(
     val onToggleRepoSortByName: () -> Unit,
     val onOpenDetail: (RepoPluginItem) -> Unit,
     val onDismissDetail: () -> Unit,
+    /** 关掉安装依赖确认框。 */
+    val onDismissInstallDependency: () -> Unit,
+    /** 安装依赖确认框里点「只装当前」。 */
+    val onInstallOnlyTarget: () -> Unit,
+    /** 安装依赖确认框里点「一键安装」。 */
+    val onInstallWithDependencies: () -> Unit,
+    /** 关掉卸载「被依赖」提示框。 */
+    val onDismissUninstallDependency: () -> Unit,
+    /** 卸载「被依赖」提示框里点「仍然卸载」。 */
+    val onConfirmUninstallDependency: () -> Unit,
+    /** 插件页右下角「＋」：选择本地 zip 插件包导入（仓库页不使用）。 */
+    val onImportZip: () -> Unit = {},
 )

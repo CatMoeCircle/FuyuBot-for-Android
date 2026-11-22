@@ -10,20 +10,27 @@ import com.CatMoeCircle.fuyutd.data.kernel.KernelPluginInfo
 import com.CatMoeCircle.fuyutd.data.kernel.KernelPluginReport
 import com.CatMoeCircle.fuyutd.data.plugin.CURRENT_PLUGIN_ABI
 import com.CatMoeCircle.fuyutd.data.plugin.InstalledPlugin
+import com.CatMoeCircle.fuyutd.data.plugin.PluginDependency
+import com.CatMoeCircle.fuyutd.data.plugin.PluginDependencyPlan
 import com.CatMoeCircle.fuyutd.data.plugin.PluginInfo
 import com.CatMoeCircle.fuyutd.data.plugin.PluginInstaller
 import com.CatMoeCircle.fuyutd.data.plugin.PluginRepository
 import com.CatMoeCircle.fuyutd.data.plugin.PluginStore
 import com.CatMoeCircle.fuyutd.data.plugin.PluginVersion
 import com.CatMoeCircle.fuyutd.data.plugin.assetForDevice
+import com.CatMoeCircle.fuyutd.data.plugin.findDependents
 import com.CatMoeCircle.fuyutd.data.plugin.isUsable
+import com.CatMoeCircle.fuyutd.data.plugin.providerOf
 import com.CatMoeCircle.fuyutd.data.plugin.selectVersion
 import com.CatMoeCircle.fuyutd.data.plugin.supportsDevice
 import com.CatMoeCircle.fuyutd.data.update.compareVersion
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.DependentItem
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.InstallDependencyDialogState
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.InstalledPluginItem
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginLoadStatus
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginUiState
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.RepoPluginItem
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.UninstallDependencyDialogState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -270,59 +277,35 @@ class PluginViewModel(
      * 下载 + 校验 + 安装一个商城插件，版本按商店规则自动选：
      * 未下架 + 插件 ABI ≤ 宿主 ABI + 有本平台包里最新的那个。
      *
-     * 轻索引没有版本表，安装前先补一次明细分片。
+     * 轻索引没有版本表，安装前先补一次明细分片；版本声明了依赖时先弹依赖确认框，
+     * 由用户选「只装当前」还是「一键安装」。
      */
     fun install(item: RepoPluginItem) {
-        val context = appContext ?: return
         val id = item.info.id
         if (activeJobs[id]?.isActive == true) return
+        if (_uiState.value.installDependencyDialog?.target?.info?.id == id) return
 
-        setItemProgress(id, 0, error = null)
-        activeJobs[id] = viewModelScope.launch {
+        viewModelScope.launch {
             val detail = resolveDetail(item.info)
             if (detail == null) {
-                activeJobs.remove(id)
                 setItemError(id, "插件版本信息加载失败")
                 setVersionsError(id, "插件版本信息加载失败")
                 return@launch
             }
             val version = detail.selectVersion()
-            val asset = version?.assetForDevice()?.second
-            if (version == null || asset == null) {
-                activeJobs.remove(id)
-                val message = "没有适配当前内核 ABI（$CURRENT_PLUGIN_ABI）的版本"
+            if (version == null || version.assetForDevice() == null) {
+                val message = "没有适配当前内核 ABI（" + CURRENT_PLUGIN_ABI + "）的版本"
                 setItemError(id, message)
                 setVersionsError(id, message)
                 return@launch
             }
-            PluginInstaller.install(
-                context = context,
-                id = id,
-                asset = asset,
-                kernelRunning = kernelRunning,
-                onProgress = { progress -> setItemProgress(id, progress, error = null) },
-            ).fold(
-                onSuccess = { installed ->
-                    activeJobs.remove(id)
-                    _uiState.update { state ->
-                        state.copy(
-                            repoItems = state.repoItems.map {
-                                if (it.info.id == id) {
-                                    it.copy(installed = installed, installProgress = null, error = null)
-                                } else {
-                                    it
-                                }
-                            },
-                        )
-                    }
-                    rebuildItems()
-                    clearVersionsProgress(id)
-                },
-                onFailure = { error ->
-                    activeJobs.remove(id)
-                    setItemError(id, error.message ?: error.javaClass.simpleName)
-                },
-            )
+            val target = item.copy(info = detail)
+            val plan = resolveInstallDependencies(detail, version)
+            if (plan.needsPrompt) {
+                showInstallDependencyDialog(target, version, plan, updateOf = null)
+            } else {
+                startInstall(target, version, plan.plugins, fromVersionsPage = false)
+            }
         }
     }
 
@@ -334,41 +317,29 @@ class PluginViewModel(
      * 更新检查，按钮随即消失。用户停用过的插件更新后保持停用。
      */
     fun update(item: InstalledPluginItem) {
-        val context = appContext ?: return
         val installed = item.installed
         val id = installed.id
         if (activeJobs[id]?.isActive == true) return
-        val target = item.updateVersion ?: return
-        val asset = target.assetForDevice()?.second
-        if (asset == null) {
-            setUpdateError(id, "这个版本没有本平台的包")
-            return
-        }
+        val version = item.updateVersion ?: return
+        if (_uiState.value.installDependencyDialog?.target?.info?.id == id) return
 
-        setUpdateProgress(id, 0)
-        activeJobs[id] = viewModelScope.launch {
-            PluginInstaller.install(
-                context = context,
-                id = id,
-                asset = asset,
-                kernelRunning = kernelRunning,
-                onProgress = { progress -> setUpdateProgress(id, progress) },
-            ).fold(
-                onSuccess = { updated ->
-                    activeJobs.remove(id)
-                    setUpdateProgress(id, null)
-                    // 目录包总是装到「启用」位置；原来停用的插件更新后要挪回停用位置。
-                    if (!installed.enabled) {
-                        PluginInstaller.setEnabled(context, updated, enabled = false, kernelRunning)
-                    }
-                    rebuildItems()
-                    refreshUpdateInfo()
-                },
-                onFailure = { error ->
-                    activeJobs.remove(id)
-                    setUpdateError(id, error.message ?: error.javaClass.simpleName)
-                },
-            )
+        viewModelScope.launch {
+            val info = item.info ?: allPlugins.firstOrNull { it.id == id }
+            if (info == null) {
+                setUpdateError(id, "插件已不在索引里")
+                return@launch
+            }
+            val plan = resolveInstallDependencies(info, version)
+            if (plan.needsPrompt) {
+                showInstallDependencyDialog(
+                    target = RepoPluginItem(info = info, installed = installed),
+                    version = version,
+                    plan = plan,
+                    updateOf = installed,
+                )
+            } else {
+                startUpdate(installed, version, plan.plugins)
+            }
         }
     }
 
@@ -415,7 +386,6 @@ class PluginViewModel(
 
     /** 在「所有版本」页安装指定版本（已下架 / ABI 不兼容的版本会被拒绝）。 */
     fun installVersion(version: PluginVersion) {
-        val context = appContext ?: return
         val info = _uiState.value.versionsInfo ?: return
         val id = info.id
         if (activeJobs[id]?.isActive == true) return
@@ -423,14 +393,100 @@ class PluginViewModel(
             setVersionsError(id, "这个版本不能装在本机（已下架或 ABI 高于内核）")
             return
         }
-        val asset = version.assetForDevice()?.second ?: run {
+        if (version.assetForDevice() == null) {
             setVersionsError(id, "这个版本没有本平台的包")
+            return
+        }
+        if (_uiState.value.installDependencyDialog?.target?.info?.id == id) return
+
+        viewModelScope.launch {
+            val target = RepoPluginItem(info = info, installed = _uiState.value.versionsInstalled)
+            val plan = resolveInstallDependencies(info, version)
+            if (plan.needsPrompt) {
+                showInstallDependencyDialog(target, version, plan, updateOf = null)
+            } else {
+                startInstall(target, version, plan.plugins, fromVersionsPage = true)
+            }
+        }
+    }
+
+    /** 弹出安装依赖确认框。 */
+    private fun showInstallDependencyDialog(
+        target: RepoPluginItem,
+        version: PluginVersion,
+        plan: PluginDependencyPlan,
+        updateOf: InstalledPlugin?,
+    ) {
+        _uiState.update {
+            it.copy(
+                installDependencyDialog = InstallDependencyDialogState(
+                    target = target,
+                    version = version,
+                    dependencies = plan.plugins,
+                    unresolved = plan.unresolved,
+                    updateOf = updateOf,
+                ),
+            )
+        }
+    }
+
+    /** 关掉安装依赖确认框（取消安装）。 */
+    fun dismissInstallDependencyDialog() {
+        _uiState.update { it.copy(installDependencyDialog = null) }
+    }
+
+    /** 依赖确认框里点「只装当前」：不装依赖，只装目标插件。 */
+    fun installOnlyTarget() = confirmInstallDependencies(withDependencies = false)
+
+    /** 依赖确认框里点「一键安装」：先装依赖，再装目标插件。 */
+    fun installWithDependencies() = confirmInstallDependencies(withDependencies = true)
+
+    private fun confirmInstallDependencies(withDependencies: Boolean) {
+        val dialog = _uiState.value.installDependencyDialog ?: return
+        _uiState.update { it.copy(installDependencyDialog = null) }
+        val dependencies = if (withDependencies) dialog.dependencies else emptyList()
+        val updateOf = dialog.updateOf
+        if (updateOf != null) {
+            startUpdate(updateOf, dialog.version, dependencies)
+        } else {
+            startInstall(
+                target = dialog.target,
+                version = dialog.version,
+                dependencies = dependencies,
+                fromVersionsPage = _uiState.value.versionsInfo?.id == dialog.target.info.id,
+            )
+        }
+    }
+
+    /** 真正开始装（可选先装依赖）。 */
+    private fun startInstall(
+        target: RepoPluginItem,
+        version: PluginVersion,
+        dependencies: List<PluginDependency>,
+        fromVersionsPage: Boolean,
+    ) {
+        val context = appContext ?: return
+        val id = target.info.id
+        if (activeJobs[id]?.isActive == true) return
+        val asset = version.assetForDevice()?.second
+        if (asset == null) {
+            val message = "这个版本没有本平台的包"
+            setItemError(id, message)
+            setVersionsError(id, message)
             return
         }
 
         setItemProgress(id, 0, error = null)
-        _uiState.update { it.copy(versionsInstallingVersion = version.version) }
+        if (fromVersionsPage) {
+            _uiState.update { it.copy(versionsInstallingVersion = version.version) }
+        }
         activeJobs[id] = viewModelScope.launch {
+            installDependencies(context, dependencies)?.let { failure ->
+                activeJobs.remove(id)
+                setItemError(id, failure)
+                setVersionsError(id, failure)
+                return@launch
+            }
             PluginInstaller.install(
                 context = context,
                 id = id,
@@ -438,33 +494,166 @@ class PluginViewModel(
                 kernelRunning = kernelRunning,
                 onProgress = { progress -> setItemProgress(id, progress, error = null) },
             ).fold(
-                onSuccess = {
+                onSuccess = { installed ->
                     activeJobs.remove(id)
-                    // 版本页安装的进度只属于版本页：仓库卡片如果还留着 100% 会一直显示，
-                    // 用户回到仓库 / 删掉插件后也清不掉，所以成功时一并清空。
-                    clearRepoInstallProgress(id)
+                    _uiState.update { state ->
+                        state.copy(
+                            repoItems = state.repoItems.map {
+                                if (it.info.id == id) {
+                                    it.copy(installed = installed, installProgress = null, error = null)
+                                } else {
+                                    it
+                                }
+                            },
+                        )
+                    }
                     rebuildItems()
                     clearVersionsProgress(id)
                 },
                 onFailure = { error ->
                     activeJobs.remove(id)
-                    setVersionsError(id, error.message ?: error.javaClass.simpleName)
                     setItemError(id, error.message ?: error.javaClass.simpleName)
                 },
             )
         }
     }
 
+    /** 真正开始更新（可选先装依赖）；更新完保持原来的启用 / 停用状态。 */
+    private fun startUpdate(
+        installed: InstalledPlugin,
+        version: PluginVersion,
+        dependencies: List<PluginDependency>,
+    ) {
+        val context = appContext ?: return
+        val id = installed.id
+        if (activeJobs[id]?.isActive == true) return
+        val asset = version.assetForDevice()?.second
+        if (asset == null) {
+            setUpdateError(id, "这个版本没有本平台的包")
+            return
+        }
+
+        setUpdateProgress(id, 0)
+        activeJobs[id] = viewModelScope.launch {
+            installDependencies(context, dependencies)?.let { failure ->
+                activeJobs.remove(id)
+                setUpdateError(id, failure)
+                return@launch
+            }
+            PluginInstaller.install(
+                context = context,
+                id = id,
+                asset = asset,
+                kernelRunning = kernelRunning,
+                onProgress = { progress -> setUpdateProgress(id, progress) },
+            ).fold(
+                onSuccess = { updated ->
+                    activeJobs.remove(id)
+                    setUpdateProgress(id, null)
+                    // 目录包总是装到「启用」位置；原来停用的插件更新后要挪回停用位置。
+                    if (!installed.enabled) {
+                        PluginInstaller.setEnabled(context, updated, enabled = false, kernelRunning)
+                    }
+                    rebuildItems()
+                    refreshUpdateInfo()
+                },
+                onFailure = { error ->
+                    activeJobs.remove(id)
+                    setUpdateError(id, error.message ?: error.javaClass.simpleName)
+                },
+            )
+        }
+    }
+
+    /**
+     * 依次安装依赖；成功返回 null，失败返回给用户看的错误说明（依赖卡片上也会标出来）。
+     */
+    private suspend fun installDependencies(
+        context: Context,
+        dependencies: List<PluginDependency>,
+    ): String? {
+        if (dependencies.isEmpty()) return null
+        for (dependency in dependencies) {
+            val depId = dependency.info.id
+            if (activeJobs[depId]?.isActive == true) {
+                return "依赖「" + dependency.info.name + "」正在安装，请稍后再试"
+            }
+            val asset = dependency.version.assetForDevice()?.second
+                ?: return "依赖「" + dependency.info.name + "」没有本平台的包"
+            setItemProgress(depId, 0, error = null)
+            val failure = PluginInstaller.install(
+                context = context,
+                id = depId,
+                asset = asset,
+                kernelRunning = kernelRunning,
+                onProgress = { progress -> setItemProgress(depId, progress, error = null) },
+            ).exceptionOrNull()
+            if (failure != null) {
+                val message = "依赖「" + dependency.info.name + "」安装失败：" +
+                    (failure.message ?: failure.javaClass.simpleName)
+                setItemError(depId, message)
+                return message
+            }
+            clearRepoInstallProgress(depId)
+        }
+        // 依赖装好后立刻刷新列表：依赖卡片的状态 / 「待重启」提示不用等目标插件装完。
+        rebuildItems()
+        return null
+    }
+
+    /**
+     * 解析某个版本要装的依赖。
+     *
+     * `depends` 里可能是插件 id，也可能是服务名（按索引条目的 `provides` 匹配）；
+     * 已装的（或已装插件声明提供该服务的）直接跳过；依赖自己的依赖也会递归带上，
+     * 返回顺序即安装顺序。
+     */
+    private suspend fun resolveInstallDependencies(
+        info: PluginInfo,
+        version: PluginVersion,
+    ): PluginDependencyPlan {
+        val context = appContext ?: return PluginDependencyPlan()
+        val installed = PluginStore.installedIncludingSystem(context)
+        val plugins = mutableListOf<PluginDependency>()
+        val unresolved = mutableListOf<String>()
+        val seen = mutableSetOf(info.id)
+
+        suspend fun visit(current: PluginInfo, currentVersion: PluginVersion) {
+            for (name in currentVersion.depends.distinct()) {
+                if (installed.any { it.id == name || name in it.provides }) continue
+                val provider = allPlugins.providerOf(name)
+                if (provider == null) {
+                    if (name !in unresolved) unresolved += name
+                    continue
+                }
+                if (!seen.add(provider.id)) continue
+                val detail = resolveDetail(provider) ?: provider
+                val depVersion = detail.selectVersion()
+                if (depVersion == null) {
+                    if (provider.id !in unresolved) unresolved += provider.id
+                    continue
+                }
+                visit(detail, depVersion)
+                if (plugins.none { it.info.id == detail.id }) {
+                    plugins += PluginDependency(detail, depVersion)
+                }
+            }
+        }
+
+        visit(info, version)
+        return PluginDependencyPlan(plugins, unresolved)
+    }
+
     /**
      * 点插件卡片上的「卸载」。
      *
-     * - 内核运行中：标记「待卸载」，并把插件挪到停用位置——重启内核后不会再加载它；
-     *   文件等内核停止后再删，界面可「撤销」；
+     * - 内核运行中：先看有没有别的插件依赖它，有就弹提示；确认后标记「待卸载」并把插件
+     *   挪到停用位置——重启内核后不会再加载它，文件等内核停止后再删，界面可「撤销」；
      * - 内核未运行：先把卡片划掉、按钮变成「确认卸载」（[uninstallPendingIds]），
-     *   可以同时划掉多个；真正删除要等用户点「确认卸载」并在弹窗里再确认一次。
+     *   可以同时划掉多个；真正删除要等用户点「确认卸载」并在弹窗里再确认一次，
+     *   弹窗里会列出依赖它的插件。
      */
     fun uninstall(installed: InstalledPlugin) {
-        val context = appContext ?: return
         val id = installed.id
         if (activeJobs[id]?.isActive == true) return
         // 已经是待卸载 / 待确认状态，重复点「卸载」不应覆盖原状态（例如仓库页详情）。
@@ -475,6 +664,7 @@ class PluginViewModel(
                 it.copy(
                     uninstallPendingIds = it.uninstallPendingIds + id,
                     uninstallDialogId = null,
+                    uninstallDialogDependents = emptyList(),
                 )
             }
             // 重新算一遍列表，让卡片立刻变成「划掉 + 确认卸载」。
@@ -482,23 +672,85 @@ class PluginViewModel(
             return
         }
 
+        // 内核运行中：被别的插件依赖时先提示，确认后再走「待卸载」。
+        val dependents = dependentsOf(installed)
+        if (dependents.isNotEmpty()) {
+            _uiState.update {
+                it.copy(
+                    uninstallDependencyDialog = UninstallDependencyDialogState(
+                        target = installed,
+                        displayName = pluginDisplayName(installed),
+                        dependents = dependents,
+                    ),
+                )
+            }
+            return
+        }
+        performRunningUninstall(installed)
+    }
+
+    /** 关掉卸载「被依赖」提示框（取消卸载）。 */
+    fun dismissUninstallDependencyDialog() {
+        _uiState.update { it.copy(uninstallDependencyDialog = null) }
+    }
+
+    /** 卸载「被依赖」提示框里点「仍然卸载」：继续走内核运行中的「待卸载」流程。 */
+    fun confirmUninstallDependency() {
+        val dialog = _uiState.value.uninstallDependencyDialog ?: return
+        _uiState.update { it.copy(uninstallDependencyDialog = null) }
+        performRunningUninstall(dialog.target)
+    }
+
+    private fun performRunningUninstall(installed: InstalledPlugin) {
+        val context = appContext ?: return
         viewModelScope.launch {
             PluginInstaller.uninstall(context, installed, kernelRunning = true).fold(
                 onSuccess = { rebuildItems() },
-                onFailure = { error -> setItemError(id, error.message ?: error.javaClass.simpleName) },
+                onFailure = { error ->
+                    setItemError(installed.id, error.message ?: error.javaClass.simpleName)
+                },
             )
         }
     }
 
-    /** 点「确认卸载」：为指定的、已划掉的插件弹出确认弹窗。 */
+    /** 本机已装插件里依赖 [target] 的那些，转成界面用的行。 */
+    private fun dependentsOf(target: InstalledPlugin): List<DependentItem> {
+        val context = appContext ?: return emptyList()
+        val installed = PluginStore.installedIncludingSystem(context)
+        return findDependents(target, installed).map { dependent ->
+            val info = allPlugins.firstOrNull { it.id == dependent.plugin.id }
+            DependentItem(
+                id = dependent.plugin.id,
+                name = dependent.plugin.name.ifBlank { info?.name.orEmpty() }
+                    .ifBlank { dependent.plugin.id },
+                via = dependent.via,
+                hard = dependent.hard,
+            )
+        }
+    }
+
+    private fun pluginDisplayName(installed: InstalledPlugin): String =
+        installed.name
+            .ifBlank { allPlugins.firstOrNull { it.id == installed.id }?.name.orEmpty() }
+            .ifBlank { installed.id }
+
+    /** 点「确认卸载」：为指定的、已划掉的插件弹出确认弹窗，并带上依赖它的插件列表。 */
     fun requestUninstallConfirm(id: String) {
         if (id !in _uiState.value.uninstallPendingIds) return
-        _uiState.update { it.copy(uninstallDialogId = id) }
+        val installed = _uiState.value.installed.firstOrNull { it.installed.id == id }?.installed
+        _uiState.update {
+            it.copy(
+                uninstallDialogId = id,
+                uninstallDialogDependents = installed?.let(::dependentsOf).orEmpty(),
+            )
+        }
     }
 
     /** 关掉「确认卸载」弹窗；已划掉的状态保留，可稍后再点「确认卸载」。 */
     fun dismissUninstallDialog() {
-        _uiState.update { it.copy(uninstallDialogId = null) }
+        _uiState.update {
+            it.copy(uninstallDialogId = null, uninstallDialogDependents = emptyList())
+        }
     }
 
     /** 点「还原」：只取消这个插件的划掉/待确认状态，其它已划掉的插件保持不变。 */
@@ -508,6 +760,11 @@ class PluginViewModel(
             it.copy(
                 uninstallPendingIds = it.uninstallPendingIds - id,
                 uninstallDialogId = it.uninstallDialogId?.takeIf { dialogId -> dialogId != id },
+                uninstallDialogDependents = if (it.uninstallDialogId == id) {
+                    emptyList()
+                } else {
+                    it.uninstallDialogDependents
+                },
             )
         }
         rebuildItems()
@@ -529,6 +786,7 @@ class PluginViewModel(
             it.copy(
                 uninstallPendingIds = it.uninstallPendingIds - id,
                 uninstallDialogId = null,
+                uninstallDialogDependents = emptyList(),
             )
         }
         // 先恢复卡片（万一下面的删除失败，界面也不会一直停在「确认卸载」）。
@@ -624,7 +882,16 @@ class PluginViewModel(
         val matchedKernel = mutableSetOf<KernelPluginInfo>()
         val stagedIds = state.uninstallPendingIds
         val previousInstalled = state.installed.associateBy { it.installed.id }
-        val installedItems = PluginStore.installedIncludingSystem(context).map { registered ->
+        val allInstalled = PluginStore.installedIncludingSystem(context)
+        // 只有「启用中」的已装插件才算满足依赖：停用的插件内核不会加载，依赖它的插件会变「待依赖」。
+        val provided = buildSet {
+            for (plugin in allInstalled) {
+                if (!plugin.enabled) continue
+                add(plugin.id)
+                addAll(plugin.provides)
+            }
+        }
+        val installedItems = allInstalled.map { registered ->
             val kernelInfo = kernelPlugins
                 .firstOrNull { it !in matchedKernel && it.matches(pluginDirPath, registered) }
                 ?.also { matchedKernel += it }
@@ -639,6 +906,10 @@ class PluginViewModel(
                     ?.takeIf { compareVersion(it.version, registered.version) > 0 },
                 updateProgress = previous?.updateProgress,
                 updateError = previous?.updateError,
+                missingDepends = registered.depends.filterNot { it in provided }.distinct(),
+                missingOptionalDepends = registered.optionalDepends
+                    .filterNot { it in provided }
+                    .distinct(),
             )
         }
         // 内核里有、注册表里对应不上的条目：单独列出，不要因为匹配不上就丢掉。

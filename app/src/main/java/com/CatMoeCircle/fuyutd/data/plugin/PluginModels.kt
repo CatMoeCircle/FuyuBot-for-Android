@@ -55,6 +55,8 @@ data class PluginInfo(
     val abis: List<Int> = emptyList(),
     /** 摘要：平台 → 该平台可用版本里最低的 ABI；`0` 表示版本没声明 ABI。 */
     val platformMinAbi: Map<String, Int> = emptyMap(),
+    /** 本插件声明提供的服务名（索引条目里的 `provides`）；依赖按服务名写时靠它匹配。 */
+    val provides: List<String> = emptyList(),
     val versions: List<PluginVersion> = emptyList(),
 ) {
     /** 该插件支持的全部平台（优先取索引摘要，其次合并各版本，去重、保持出现顺序）。 */
@@ -111,6 +113,7 @@ private fun parsePluginInfo(item: JSONObject): PluginInfo? {
         detail = item.optString("detail"),
         abis = intArray(item.optJSONArray("abis")),
         platformMinAbi = platformAbiMap(item.optJSONObject("platform_min_abi")),
+        provides = stringArray(item.optJSONArray("provides")),
         versions = pluginVersions(item.optJSONArray("versions")),
     )
 }

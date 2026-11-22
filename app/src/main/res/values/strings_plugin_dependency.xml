@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 插件依赖提示（安装前确认 / 卸载前提醒）的文案。 -->
+<resources>
+    <!-- 安装依赖确认框 -->
+    <string name="plugin_dependency_install_title">安装依赖</string>
+    <string name="plugin_dependency_target">当前安装：%1$s %2$s</string>
+    <string name="plugin_dependency_install_message">它依赖以下插件：</string>
+    <string name="plugin_dependency_install_hint">一键安装会先装依赖，再装「%1$s」</string>
+    <string name="plugin_dependency_unresolved">商城里没有可安装的依赖：%1$s</string>
+    <string name="plugin_dependency_unresolved_hint">这些依赖需要手动安装，或等商城收录后再试。</string>
+    <string name="plugin_dependency_install_only">只装当前</string>
+    <string name="plugin_dependency_install_all">一键安装</string>
+
+    <!-- 卸载「被依赖」提示框 -->
+    <string name="plugin_dependency_uninstall_title">卸载提醒</string>
+    <string name="plugin_dependency_uninstall_message">「%1$s」被以下已安装插件依赖：</string>
+    <string name="plugin_dependency_uninstall_hint">卸载后它们会变成「待依赖」，需要重新安装这个插件才能恢复。</string>
+    <string name="plugin_dependency_uninstall_anyway">仍然卸载</string>
+    <string name="plugin_dependency_hard">硬依赖</string>
+    <string name="plugin_dependency_soft">软依赖</string>
+    <string name="plugin_dependency_via">依赖：%1$s</string>
+
+    <!-- 「确认卸载」弹窗里的被依赖提示 -->
+    <string name="plugin_uninstall_dependents_warning">以下已安装插件依赖它，卸载后会变成「待依赖」：</string>
+
+    <!-- 插件页卡片：已装插件缺少依赖 -->
+    <string name="plugin_dependency_missing_hard">缺少依赖：%1$s</string>
+    <string name="plugin_dependency_missing_soft">缺少可选依赖：%1$s</string>
+</resources>

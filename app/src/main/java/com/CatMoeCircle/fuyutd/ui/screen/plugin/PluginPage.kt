@@ -54,6 +54,11 @@ fun PluginPage(
         onToggleRepoSortByName = viewModel::toggleRepoSortByName,
         onOpenDetail = viewModel::openDetail,
         onDismissDetail = viewModel::dismissDetail,
+        onDismissInstallDependency = viewModel::dismissInstallDependencyDialog,
+        onInstallOnlyTarget = viewModel::installOnlyTarget,
+        onInstallWithDependencies = viewModel::installWithDependencies,
+        onDismissUninstallDependency = viewModel::dismissUninstallDependencyDialog,
+        onConfirmUninstallDependency = viewModel::confirmUninstallDependency,
     )
 
     when (LocalUiMode.current) {
@@ -68,7 +73,15 @@ fun PluginPage(
     PluginUninstallDialog(
         pending = uninstallTarget,
         visible = uninstallTarget != null,
+        dependents = uiState.uninstallDialogDependents,
         onDismiss = viewModel::dismissUninstallDialog,
         onConfirm = viewModel::confirmUninstall,
+    )
+
+    // 内核运行中卸载被依赖的插件：先提示依赖方，确认后再走「待卸载」。
+    PluginUninstallDependencyDialog(
+        state = uiState.uninstallDependencyDialog,
+        onDismiss = viewModel::dismissUninstallDependencyDialog,
+        onConfirm = viewModel::confirmUninstallDependency,
     )
 }
