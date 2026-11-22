@@ -1,5 +1,7 @@
 package com.CatMoeCircle.fuyutd.ui.screen.plugin
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +39,13 @@ fun PluginPage(
         viewModel.setKernelRunning(isRunning)
     }
 
+    // 右下角「＋」：只负责让用户选文件，校验与解压交给安装器（与商城安装同一套）。
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.importFrom(context, uri)
+    }
+
     val actions = PluginScreenActions(
         onQueryChange = viewModel::setQuery,
         onRefresh = viewModel::reload,
@@ -59,6 +68,16 @@ fun PluginPage(
         onInstallWithDependencies = viewModel::installWithDependencies,
         onDismissUninstallDependency = viewModel::dismissUninstallDependencyDialog,
         onConfirmUninstallDependency = viewModel::confirmUninstallDependency,
+        onImportZip = {
+            // 只让选择器列出 zip：OpenDocument 把这里填进 EXTRA_MIME_TYPES，选择器据此过滤。
+            // 个别文件管理器会忽略该过滤、把全部文件都列出来，那就由安装器的清单校验兜底。
+            importLauncher.launch(
+                arrayOf(
+                    "application/zip",
+                    "application/x-zip-compressed",
+                ),
+            )
+        },
     )
 
     when (LocalUiMode.current) {
@@ -83,5 +102,11 @@ fun PluginPage(
         state = uiState.uninstallDependencyDialog,
         onDismiss = viewModel::dismissUninstallDependencyDialog,
         onConfirm = viewModel::confirmUninstallDependency,
+    )
+
+    // 本地导入失败：清单缺失 / id 不合法 / ABI 过高这类原因直接显示在弹窗里。
+    PluginImportDialog(
+        error = uiState.importError,
+        onDismiss = viewModel::dismissImportError,
     )
 }

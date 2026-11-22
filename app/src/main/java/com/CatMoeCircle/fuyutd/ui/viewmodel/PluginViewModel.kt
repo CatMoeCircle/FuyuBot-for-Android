@@ -1,6 +1,7 @@
 package com.CatMoeCircle.fuyutd.ui.viewmodel
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.CatMoeCircle.fuyutd.data.FuyuBotConfigRepository
@@ -833,6 +834,44 @@ class PluginViewModel(
                 onFailure = { error -> setItemError(id, error.message ?: error.javaClass.simpleName) },
             )
         }
+    }
+
+    /**
+     * 导入本地 zip 插件包（插件页右下角「＋」选中的文件）。
+     *
+     * 与商城安装共用同一套清单校验与解压流程，只是没有下载与 sha256 校验；
+     * 内核运行中导入会标记「待重启」，卡片上的提示沿用现有逻辑。
+     */
+    fun importFrom(context: Context, uri: Uri) {
+        if (_uiState.value.importing) return
+        _uiState.update { it.copy(importing = true, importError = null) }
+        viewModelScope.launch {
+            PluginInstaller.installFromUri(
+                context = context.applicationContext,
+                uri = uri,
+                kernelRunning = kernelRunning,
+                onProgress = { },
+            ).fold(
+                onSuccess = {
+                    _uiState.update { state -> state.copy(importing = false) }
+                    rebuildItems()
+                    refreshUpdateInfo()
+                },
+                onFailure = { error ->
+                    _uiState.update { state ->
+                        state.copy(
+                            importing = false,
+                            importError = error.message ?: error.javaClass.simpleName,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    /** 关掉导入失败的提示框。 */
+    fun dismissImportError() {
+        _uiState.update { it.copy(importError = null) }
     }
 
     private fun rebuildItems() {

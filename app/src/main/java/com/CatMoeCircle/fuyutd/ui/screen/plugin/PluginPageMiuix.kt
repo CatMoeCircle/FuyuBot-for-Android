@@ -2,6 +2,7 @@ package com.CatMoeCircle.fuyutd.ui.screen.plugin
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +24,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.Composable
@@ -34,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
@@ -114,32 +118,73 @@ fun PluginPageMiuix(
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout)
             .only(WindowInsetsSides.Horizontal),
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 12.dp),
+                .padding(innerPadding),
         ) {
-            PullToRefresh(
-                isRefreshing = uiState.loading,
-                onRefresh = actions.onRefresh,
-                modifier = Modifier.fillMaxSize(),
-                topAppBarScrollBehavior = scrollBehavior,
-                refreshTexts = listOf(
-                    stringResource(R.string.plugin_pull_to_refresh),
-                    stringResource(R.string.plugin_release_to_refresh),
-                    stringResource(R.string.plugin_refreshing),
-                    stringResource(R.string.plugin_refreshed),
-                ),
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
             ) {
-                InstalledListMiuix(
-                    uiState = uiState,
-                    actions = actions,
-                    bottomInnerPadding = bottomInnerPadding,
-                    nestedScrollConnection = scrollBehavior.nestedScrollConnection,
-                )
+                PullToRefresh(
+                    isRefreshing = uiState.loading,
+                    onRefresh = actions.onRefresh,
+                    modifier = Modifier.fillMaxSize(),
+                    topAppBarScrollBehavior = scrollBehavior,
+                    refreshTexts = listOf(
+                        stringResource(R.string.plugin_pull_to_refresh),
+                        stringResource(R.string.plugin_release_to_refresh),
+                        stringResource(R.string.plugin_refreshing),
+                        stringResource(R.string.plugin_refreshed),
+                    ),
+                ) {
+                    InstalledListMiuix(
+                        uiState = uiState,
+                        actions = actions,
+                        bottomInnerPadding = bottomInnerPadding,
+                        nestedScrollConnection = scrollBehavior.nestedScrollConnection,
+                    )
+                }
             }
+            PluginImportFabMiuix(
+                importing = uiState.importing,
+                onClick = actions.onImportZip,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = bottomInnerPadding + 16.dp),
+            )
         }
+    }
+}
+
+/**
+ * 右下角「＋」：导入本地 zip 插件包（与 KernelSU 模块页同位置）。
+ *
+ * 导入中置灰并忽略点击，避免连续选包；导入完成后列表随注册表刷新。
+ */
+@Composable
+private fun PluginImportFabMiuix(
+    importing: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(56.dp)
+            .alpha(if (importing) 0.5f else 1f)
+            .clip(CircleShape)
+            .background(colorScheme.primary)
+            .clickable(enabled = !importing, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Add,
+            contentDescription = stringResource(R.string.plugin_import_zip),
+            tint = colorScheme.onPrimary,
+            modifier = Modifier.size(28.dp),
+        )
     }
 }
 

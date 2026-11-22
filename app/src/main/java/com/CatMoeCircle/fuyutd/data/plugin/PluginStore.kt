@@ -1,6 +1,7 @@
 package com.CatMoeCircle.fuyutd.data.plugin
 
 import android.content.Context
+import android.net.Uri
 import androidx.core.content.edit
 import com.CatMoeCircle.fuyutd.data.AppPrefs
 import com.CatMoeCircle.fuyutd.data.kernel.KernelManager
@@ -420,16 +421,33 @@ object PluginStore {
  *
  * zip 结构（以 mongo 为例）：`bin/libmongo_plugin.so` + `plugin.json`，
  * `plugin.json` 里 `entry` 指向 `.so` 在包内的相对路径。
+ *
+ * 分发格式 v1 的 `schema` / `platforms` / `abi` 也读出来：安装前按它们挡住内核加载时
+ * 才会报的平台 / ABI 不匹配（见上游 `plugin/bundle`）。
  */
 data class PluginManifest(
     val id: String,
     val version: String,
     val kind: String,
     val entry: String,
+    /** 清单 `schema`；内核只认 [SCHEMA_VERSION]。 */
+    val schema: Int = 0,
+    /** 插件编进去的宿主 ABI；`0` = 清单没写，装完才知道。 */
+    val abi: Int = 0,
+    /** 声明支持的平台键；空列表 = 全平台。 */
+    val platforms: List<String> = emptyList(),
 ) {
     companion object {
         /** 原生插件；`python` / `js` 是脚本插件，由 fuyubot.script 托管。 */
         const val KIND_NATIVE = "native"
+
+        /** 分发格式版本：`plugin.json` 的 `schema` 目前只有 1。 */
+        const val SCHEMA_VERSION = 1
+
+        private val ID_PATTERN = Regex("[A-Za-z0-9._-]{1,128}")
+
+        /** `plugin.json` 的 id 规则：字母 / 数字 / `.` / `_` / `-`，最长 128，不能以点结尾。 */
+        fun isValidId(id: String): Boolean = ID_PATTERN.matches(id) && !id.endsWith(".")
     }
 }
 
@@ -443,6 +461,14 @@ data class PluginManifest(
 object PluginInstaller {
 
     private const val ZIP_CACHE = "plugin-download.zip"
+
+    /** 本地导入时先把选中的文件落到缓存目录，解压完即删。 */
+    private const val IMPORT_CACHE = "plugin-import.zip"
+
+    /** 分发格式对 zip 的限制（与商店 / 内核的打包要求一致）。 */
+    private const val MAX_ZIP_BYTES = 50L * 1024 * 1024
+    private const val MAX_UNPACKED_BYTES = 200L * 1024 * 1024
+    private const val MAX_BUNDLE_FILES = 2000
 
     /**
      * 下载并安装一个插件资产。
@@ -468,64 +494,167 @@ object PluginInstaller {
                 }
                 onProgress(85)
 
-                val manifest = readManifest(zipCache) ?: error("插件包缺少 plugin.json")
-                if (manifest.kind.isNotEmpty() && manifest.kind != PluginManifest.KIND_NATIVE) {
-                    error("脚本插件（kind=${manifest.kind}）需要 fuyubot.script 托管，本版暂不安装")
+                require(zipCache.length() <= MAX_ZIP_BYTES) {
+                    "插件包超过 ${MAX_ZIP_BYTES / 1024 / 1024}MB"
                 }
-                val entry = manifest.entry.trimStart('/', '\\').replace('\\', '/')
-                val safeEntry = requireSafePath(entry)
-                // 目录包：整包解压到 plugins/<id>/，bin/ 里的入口与依赖原样保留。
-                val pluginDir = KernelManager.pluginDir(context)
-                // 同一插件的旧形态 / 停用副本一并清掉，避免内核把同一插件加载两次。
-                File(pluginDir, manifest.id + ".so").delete()
-                File(pluginDir, manifest.id + ".so" + PluginStore.DISABLE_SUFFIX).delete()
-                File(File(pluginDir, PluginStore.DISABLED_DIR), manifest.id).deleteRecursively()
-                val target = File(pluginDir, manifest.id)
-                target.deleteRecursively()
-                target.mkdirs()
-                val canonicalTarget = target.canonicalFile
-                ZipFile(zipCache).use { zip ->
-                    val entries = zip.entries()
-                    while (entries.hasMoreElements()) {
-                        val zipEntry = entries.nextElement()
-                        if (zipEntry.isDirectory) continue
-                        val name = requireSafePath(zipEntry.name)
-                        if (name == PluginStore.MANIFEST_FILE) continue
-                        val output = File(target, name)
-                        require(
-                            output.canonicalPath.startsWith(canonicalTarget.path + File.separator)
-                        ) { "插件包中存在非法路径：${zipEntry.name}" }
-                        output.parentFile?.mkdirs()
-                        zip.getInputStream(zipEntry).use { input ->
-                            output.outputStream().use { out -> input.copyTo(out) }
-                        }
-                    }
-                    // 清单最后写：中途失败时目录里没有 plugin.json，内核不会把它当插件。
-                    val manifestEntry = zip.getEntry(PluginStore.MANIFEST_FILE)
-                        ?: error("插件包缺少 plugin.json")
-                    zip.getInputStream(manifestEntry).use { input ->
-                        File(target, PluginStore.MANIFEST_FILE)
-                            .outputStream().use { out -> input.copyTo(out) }
-                    }
-                }
-                require(File(target, safeEntry).isFile) { "插件包缺少 entry：$safeEntry" }
-                onProgress(100)
 
-                val installed = InstalledPlugin(
-                    id = id,
-                    version = manifest.version,
-                    fileName = manifest.id,
-                    layout = PluginLayout.BUNDLE,
-                    pendingRestart = kernelRunning,
-                    pendingUninstall = false,
-                    enabled = true,
-                )
-                PluginStore.put(context, installed)
-                installed
+                installArchive(context, id = id, zipFile = zipCache, kernelRunning, onProgress)
             } finally {
                 zipCache.delete()
             }
         }
+    }
+
+    /**
+     * 安装用户从本地选中的 zip 插件包（插件页右下角「＋」选的文件）。
+     *
+     * 与商城安装共用同一套清单校验与解压流程，只是没有下载与 sha256 校验；
+     * 注册表 id 取清单里的 id，内核运行中的变更同样只标记「待重启」。
+     */
+    suspend fun installFromUri(
+        context: Context,
+        uri: Uri,
+        kernelRunning: Boolean,
+        onProgress: (Int) -> Unit,
+    ): Result<InstalledPlugin> = withContext(Dispatchers.IO) {
+        runCatching {
+            val zipCache = File(context.cacheDir, IMPORT_CACHE)
+            try {
+                onProgress(0)
+                val source = context.contentResolver.openInputStream(uri)
+                    ?: error("无法读取所选文件")
+                source.use { input ->
+                    zipCache.outputStream().use { output -> input.copyTo(output) }
+                }
+
+                require(zipCache.length() <= MAX_ZIP_BYTES) {
+                    "插件包超过 ${MAX_ZIP_BYTES / 1024 / 1024}MB"
+                }
+
+                installArchive(context, id = null, zipFile = zipCache, kernelRunning, onProgress)
+            } finally {
+                zipCache.delete()
+            }
+        }
+    }
+
+    /**
+     * 校验清单并把 zip 整包解压到 `plugins/<id>/`，最后写注册表。
+     *
+     * [id] 为 null 时注册表 id 取清单里的 id（本地导入）；商城安装传入索引里的 id。
+     */
+    private fun installArchive(
+        context: Context,
+        id: String?,
+        zipFile: File,
+        kernelRunning: Boolean,
+        onProgress: (Int) -> Unit,
+    ): InstalledPlugin {
+        val manifest = readManifest(zipFile)
+            ?: error("插件包缺少 plugin.json，或清单里没有 id / entry")
+        // 清单先按分发格式 v1 挡一遍：schema / id / 平台 / ABI 不对的包，内核加载时
+        // 也会拒（PlatformMismatch / ABI 不匹配），在这里失败能直接提示原因。
+        if (manifest.schema != PluginManifest.SCHEMA_VERSION) {
+            val detail = if (manifest.schema == 0) {
+                "清单缺少 schema"
+            } else {
+                "清单 schema 是 ${manifest.schema}"
+            }
+            error("$detail，本版只支持 ${PluginManifest.SCHEMA_VERSION}")
+        }
+        if (!PluginManifest.isValidId(manifest.id)) {
+            error(
+                "插件 id 不合法：${manifest.id}" +
+                    "（只能用字母、数字、.、_、-，最长 128，且不能以点结尾）"
+            )
+        }
+        if (manifest.kind.isNotEmpty() && manifest.kind != PluginManifest.KIND_NATIVE) {
+            error("脚本插件（kind=${manifest.kind}）需要 fuyubot.script 托管，本版暂不安装")
+        }
+        val devicePlatforms = devicePluginPlatforms
+        if (manifest.platforms.isNotEmpty() &&
+            ANY_PLUGIN_PLATFORM !in manifest.platforms &&
+            devicePlatforms.none { it in manifest.platforms }
+        ) {
+            error(
+                "插件包只支持 ${manifest.platforms.joinToString("、")}，" +
+                    "当前设备是 " +
+                    devicePlatforms.joinToString("、").ifEmpty { "未知（不支持插件平台）" }
+            )
+        }
+        if (manifest.abi > CURRENT_PLUGIN_ABI) {
+            error(
+                "插件 ABI ${manifest.abi} 高于内核 ABI $CURRENT_PLUGIN_ABI，需要先更新内核"
+            )
+        }
+        val entry = manifest.entry.trimStart('/', '\\').replace('\\', '/')
+        val safeEntry = requireSafePath(entry)
+        // 目录包：整包解压到 plugins/<id>/，bin/ 里的入口与依赖原样保留。
+        val pluginDir = KernelManager.pluginDir(context)
+        // 同一插件的旧形态 / 停用副本一并清掉，避免内核把同一插件加载两次。
+        File(pluginDir, manifest.id + ".so").delete()
+        File(pluginDir, manifest.id + ".so" + PluginStore.DISABLE_SUFFIX).delete()
+        File(File(pluginDir, PluginStore.DISABLED_DIR), manifest.id).deleteRecursively()
+        val target = File(pluginDir, manifest.id)
+        target.deleteRecursively()
+        target.mkdirs()
+        val canonicalTarget = target.canonicalFile
+        ZipFile(zipFile).use { zip ->
+            val entries = zip.entries()
+            var fileCount = 0
+            var unpackedBytes = 0L
+            while (entries.hasMoreElements()) {
+                val zipEntry = entries.nextElement()
+                if (zipEntry.isDirectory) continue
+                val name = requireSafePath(zipEntry.name)
+                if (name == PluginStore.MANIFEST_FILE) continue
+                fileCount++
+                require(fileCount <= MAX_BUNDLE_FILES) {
+                    "插件包文件数超过 $MAX_BUNDLE_FILES"
+                }
+                val output = File(target, name)
+                require(
+                    output.canonicalPath.startsWith(canonicalTarget.path + File.separator)
+                ) { "插件包中存在非法路径：${zipEntry.name}" }
+                output.parentFile?.mkdirs()
+                zip.getInputStream(zipEntry).use { input ->
+                    output.outputStream().use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            out.write(buffer, 0, count)
+                            unpackedBytes += count
+                            require(unpackedBytes <= MAX_UNPACKED_BYTES) {
+                                "插件包解压后超过 " +
+                                    "${MAX_UNPACKED_BYTES / 1024 / 1024}MB"
+                            }
+                        }
+                    }
+                }
+            }
+            // 清单最后写：中途失败时目录里没有 plugin.json，内核不会把它当插件。
+            val manifestEntry = zip.getEntry(PluginStore.MANIFEST_FILE)
+                ?: error("插件包缺少 plugin.json")
+            zip.getInputStream(manifestEntry).use { input ->
+                File(target, PluginStore.MANIFEST_FILE)
+                    .outputStream().use { out -> input.copyTo(out) }
+            }
+        }
+        require(File(target, safeEntry).isFile) { "插件包缺少 entry：$safeEntry" }
+        onProgress(100)
+
+        val installed = InstalledPlugin(
+            id = id ?: manifest.id,
+            version = manifest.version,
+            fileName = manifest.id,
+            layout = PluginLayout.BUNDLE,
+            pendingRestart = kernelRunning,
+            pendingUninstall = false,
+            enabled = true,
+        )
+        PluginStore.put(context, installed)
+        return installed
     }
 
     /**
@@ -666,6 +795,14 @@ object PluginInstaller {
                 version = json.optString("version"),
                 kind = json.optString("kind"),
                 entry = entryPath,
+                schema = json.optInt("schema"),
+                abi = json.optInt("abi"),
+                platforms = buildList {
+                    val array = json.optJSONArray("platforms") ?: return@buildList
+                    for (index in 0 until array.length()) {
+                        array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                },
             )
         }
     }.getOrNull()

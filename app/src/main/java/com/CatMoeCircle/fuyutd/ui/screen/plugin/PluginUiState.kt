@@ -168,6 +168,10 @@ data class PluginUiState(
     val versionsProgress: Int? = null,
     /** 「所有版本」页正在安装的版本号；null 表示没在安装。 */
     val versionsInstallingVersion: String? = null,
+    /** 本地导入（右下角「＋」选包后）正在解压安装；导入中「＋」不再响应点击。 */
+    val importing: Boolean = false,
+    /** 本地导入失败的错误；成功或未操作时为 null。 */
+    val importError: String? = null,
 )
 
 /**

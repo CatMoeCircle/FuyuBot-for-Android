@@ -279,4 +279,7 @@
     <string name="plugin_versions_install">安装此版本</string>
     <string name="plugin_choose_version">选择版本</string>
     <string name="plugin_card_more">更多操作</string>
+    <string name="plugin_import_zip">导入插件包</string>
+    <string name="plugin_import_title">导入插件</string>
+    <string name="plugin_import_failed">导入失败：%1$s</string>
 </resources>
