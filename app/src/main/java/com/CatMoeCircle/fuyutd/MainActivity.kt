@@ -71,6 +71,7 @@ import com.CatMoeCircle.fuyutd.ui.screen.colorpalette.ColorPaletteScreen
 import com.CatMoeCircle.fuyutd.ui.screen.home.HomeScreen
 import com.CatMoeCircle.fuyutd.ui.screen.home.HomeUiState
 import com.CatMoeCircle.fuyutd.ui.screen.log.LogPage
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginDetailScreen
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginPage
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginRepoScreen
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginVersionsScreen
@@ -241,6 +242,12 @@ class MainActivity : ComponentActivity() {
                             }
                             entry<Route.PluginVersions>(swipeDismiss = swipeDismiss) { key ->
                                 PluginVersionsScreen(pluginId = key.pluginId)
+                            }
+                            entry<Route.PluginDetail>(swipeDismiss = swipeDismiss) { key ->
+                                PluginDetailScreen(
+                                    key = key.key,
+                                    isRunning = homeState.isRunning,
+                                )
                             }
                         }
                     }

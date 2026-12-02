@@ -61,8 +61,8 @@ fun PluginPage(
         onInstall = viewModel::install,
         onToggleRepoOnlySupported = viewModel::toggleRepoOnlySupported,
         onToggleRepoSortByName = viewModel::toggleRepoSortByName,
-        onOpenDetail = viewModel::openDetail,
-        onDismissDetail = viewModel::dismissDetail,
+        // 插件页不展示商城卡片，商城详情由仓库页自己的卡片跳转。
+        onOpenDetail = {},
         onDismissInstallDependency = viewModel::dismissInstallDependencyDialog,
         onInstallOnlyTarget = viewModel::installOnlyTarget,
         onInstallWithDependencies = viewModel::installWithDependencies,
@@ -80,9 +80,12 @@ fun PluginPage(
         },
     )
 
+    // 点卡片进详情页：正常插件看自述文件，失败 / 跳过的直接定位到运行信息。
+    val onOpenDetail: (String) -> Unit = { key -> navigator.push(Route.PluginDetail(key)) }
+
     when (LocalUiMode.current) {
-        UiMode.Miuix -> PluginPageMiuix(uiState, actions, bottomInnerPadding)
-        UiMode.Material -> PluginPageMaterial(uiState, actions, bottomInnerPadding)
+        UiMode.Miuix -> PluginPageMiuix(uiState, actions, bottomInnerPadding, onOpenDetail)
+        UiMode.Material -> PluginPageMaterial(uiState, actions, bottomInnerPadding, onOpenDetail)
     }
 
     // 内核停止时删除不可恢复：先划掉，再点「确认卸载」弹窗确认；运行中删除走「待卸载 + 撤销」。

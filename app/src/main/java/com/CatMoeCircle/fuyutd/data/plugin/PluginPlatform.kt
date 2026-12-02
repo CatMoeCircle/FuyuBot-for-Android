@@ -68,6 +68,15 @@ fun PluginVersion.isUsable(hostAbi: Int = CURRENT_PLUGIN_ABI): Boolean =
     !yanked && (abi <= 0 || abi <= hostAbi) && assetForDevice() != null
 
 /**
+ * 版本声明的插件 ABI 是否和当前内核一致。
+ *
+ * 插件 ABI 与内核是硬匹配关系：低 ABI 的插件在新内核里同样加载不了，
+ * 所以这里要求严格相等；`abi = 0` 表示清单没写 ABI，按兼容处理。
+ */
+fun PluginVersion.isAbiCompatible(hostAbi: Int = CURRENT_PLUGIN_ABI): Boolean =
+    abi <= 0 || abi == hostAbi
+
+/**
  * 判断某个插件是否支持当前设备。
  *
  * 轻索引没有版本表，先看 `platform_min_abi` 摘要：平台的最低 ABI 不高于宿主即可装。

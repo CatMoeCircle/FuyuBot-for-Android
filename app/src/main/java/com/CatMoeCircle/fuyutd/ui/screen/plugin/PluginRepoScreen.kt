@@ -34,6 +34,11 @@ fun PluginRepoScreen(
         viewModel.setKernelRunning(isRunning)
     }
 
+    // 详情不再用弹窗：和插件页共用同一个详情页（商城模式只有自述文件与版本信息两个标签）。
+    val onOpenDetail: (RepoPluginItem) -> Unit = { item ->
+        navigator.push(Route.PluginDetail(PLUGIN_DETAIL_KEY_REPO + item.info.id))
+    }
+
     val actions = PluginScreenActions(
         onQueryChange = viewModel::setQuery,
         onRefresh = viewModel::reload,
@@ -49,8 +54,7 @@ fun PluginRepoScreen(
         onInstall = viewModel::install,
         onToggleRepoOnlySupported = viewModel::toggleRepoOnlySupported,
         onToggleRepoSortByName = viewModel::toggleRepoSortByName,
-        onOpenDetail = viewModel::openDetail,
-        onDismissDetail = viewModel::dismissDetail,
+        onOpenDetail = onOpenDetail,
         onDismissInstallDependency = viewModel::dismissInstallDependencyDialog,
         onInstallOnlyTarget = viewModel::installOnlyTarget,
         onInstallWithDependencies = viewModel::installWithDependencies,
@@ -66,29 +70,6 @@ fun PluginRepoScreen(
     when (LocalUiMode.current) {
         UiMode.Miuix -> PluginRepoScreenMiuix(uiState, actions, onBack, onOpenVersions)
         UiMode.Material -> PluginRepoScreenMaterial(uiState, actions, onBack, onOpenVersions)
-    }
-
-    val detailItem = uiState.detailItem
-    if (detailItem != null) {
-        PluginRepoDetailDialog(
-            item = detailItem,
-            markdown = uiState.detailMarkdown,
-            markdownBaseUrl = uiState.detailMarkdownBaseUrl,
-            installed = detailItem.installed,
-            onDismiss = actions.onDismissDetail,
-            onInstall = {
-                actions.onInstall(detailItem)
-                actions.onDismissDetail()
-            },
-            onUninstall = {
-                detailItem.installed?.let { plugin ->
-                    actions.onUninstall(plugin)
-                    // 停止时没有卡片可点「确认卸载」，直接接着弹确认窗（等价于划掉后再确认）。
-                    if (!isRunning) viewModel.requestUninstallConfirm(plugin.id)
-                }
-                actions.onDismissDetail()
-            },
-        )
     }
 
     // 内核停止时删除不可恢复：先划掉，再点「确认卸载」弹窗确认；运行中删除走「待卸载 + 撤销」。

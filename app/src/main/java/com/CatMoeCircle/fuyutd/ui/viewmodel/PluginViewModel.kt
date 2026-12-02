@@ -9,6 +9,8 @@ import com.CatMoeCircle.fuyutd.data.kernel.FuyuBotRuntime
 import com.CatMoeCircle.fuyutd.data.kernel.KernelManager
 import com.CatMoeCircle.fuyutd.data.kernel.KernelPluginInfo
 import com.CatMoeCircle.fuyutd.data.kernel.KernelPluginReport
+import com.CatMoeCircle.fuyutd.data.kernel.KernelPluginState
+import com.CatMoeCircle.fuyutd.data.kernel.KernelSkippedPlugin
 import com.CatMoeCircle.fuyutd.data.plugin.CURRENT_PLUGIN_ABI
 import com.CatMoeCircle.fuyutd.data.plugin.InstalledPlugin
 import com.CatMoeCircle.fuyutd.data.plugin.PluginDependency
@@ -20,6 +22,7 @@ import com.CatMoeCircle.fuyutd.data.plugin.PluginStore
 import com.CatMoeCircle.fuyutd.data.plugin.PluginVersion
 import com.CatMoeCircle.fuyutd.data.plugin.assetForDevice
 import com.CatMoeCircle.fuyutd.data.plugin.findDependents
+import com.CatMoeCircle.fuyutd.data.plugin.isAbiCompatible
 import com.CatMoeCircle.fuyutd.data.plugin.isUsable
 import com.CatMoeCircle.fuyutd.data.plugin.providerOf
 import com.CatMoeCircle.fuyutd.data.plugin.selectVersion
@@ -28,10 +31,18 @@ import com.CatMoeCircle.fuyutd.data.update.compareVersion
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.DependentItem
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.InstallDependencyDialogState
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.InstalledPluginItem
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.PLUGIN_DETAIL_KEY_INSTALLED
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.PLUGIN_DETAIL_KEY_KERNEL
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.PLUGIN_DETAIL_KEY_REPO
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.PLUGIN_DETAIL_KEY_SKIPPED
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginCardKind
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginDetailState
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginExtraEntry
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginLoadStatus
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginUiState
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.RepoPluginItem
 import com.CatMoeCircle.fuyutd.ui.screen.plugin.UninstallDependencyDialogState
+import com.CatMoeCircle.fuyutd.ui.screen.plugin.detailKey
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -120,6 +131,236 @@ class PluginViewModel(
         if (kernelRunning == running) return
         kernelRunning = running
         if (loaded) rebuildItems()
+    }
+
+    /**
+     * 打开插件详情页（自述文件 / 版本信息 / 运行信息）。
+     *
+     * [key] 是插件页卡片的 [com.CatMoeCircle.fuyutd.ui.screen.plugin.PluginExtraEntry.key]
+     * 或 [InstalledPluginItem] 的 detailKey，也可以是商城仓库条目的 `repo:<id>`——
+     * 商城页和插件页共用这个页面，只是商城模式不展示「运行信息」、版本信息里多一份「要装的版本」。
+     * 已装插件与商城条目都会顺手补一份商城里的自述文件；跳过 / 未注册条目没有可拉的自述文件。
+     */
+    fun openPluginDetail(key: String) {
+        if (_uiState.value.pluginDetail?.key == key) return
+        val detail = resolvePluginDetail(key) ?: return
+        _uiState.update { it.copy(pluginDetail = detail) }
+        if (detail.repoMode) {
+            // 商城列表是轻索引：先补一次分片，版本表与 README 都等它回来再拉。
+            val info = detail.info ?: return
+            ensureDetail(
+                info = info,
+                onLoaded = { full ->
+                    _uiState.update { state ->
+                        val current = state.pluginDetail ?: return@update state
+                        if (current.key != key) return@update state
+                        state.copy(
+                            pluginDetail = current.copy(
+                                name = full.name.ifBlank { current.name },
+                                version = current.installed?.version
+                                    ?: full.latest.ifBlank { current.version },
+                                summary = full.description.ifBlank { current.summary },
+                                info = full,
+                                repoVersion = full.selectCompatibleVersion(),
+                                recommendedVersion = full.selectCompatibleVersion()?.version,
+                                deviceSupported = full.supportsDevice(),
+                                readme = current.readme
+                                    ?: full.description.takeIf { it.isNotBlank() },
+                            ),
+                        )
+                    }
+                    loadDetailReadme(key, full)
+                },
+                onError = { loadDetailReadme(key, info) },
+            )
+        } else {
+            loadDetailReadme(key, detail.info)
+        }
+    }
+
+    /**
+     * 商城详情页里「选版本」：只改当前选中的版本，安装按钮与版本信息跟着变。
+     *
+     * 参数是版本号（[PluginVersion.version]）；版本表里找不到就保持原选择。
+     */
+    fun selectDetailVersion(key: String, version: String) {
+        _uiState.update { state ->
+            val current = state.pluginDetail ?: return@update state
+            if (current.key != key) return@update state
+            val picked = current.info?.versions?.firstOrNull { it.version == version }
+                ?: return@update state
+            state.copy(pluginDetail = current.copy(repoVersion = picked))
+        }
+    }
+
+    /** 商城详情页里点「安装」：装当前选中的版本，走版本页同一套依赖确认与安装流程。 */
+    fun installFromDetail(key: String) {
+        val detail = _uiState.value.pluginDetail?.takeIf { it.key == key } ?: return
+        val info = detail.info ?: return
+        val id = info.id
+        if (activeJobs[id]?.isActive == true) return
+        val version = detail.repoVersion ?: info.selectCompatibleVersion() ?: return
+        if (!version.isAbiCompatible() || !version.isUsable() || version.assetForDevice() == null) {
+            // 选中的版本装不了：原因写回仓库卡片，页面返回后在卡片上能看到。
+            setItemError(
+                id,
+                when {
+                    !version.isAbiCompatible() -> "这个版本的 ABI 与当前内核不兼容"
+                    !version.isUsable() -> "这个版本不能装在本机（已下架或 ABI 高于内核）"
+                    else -> "这个版本没有本平台的包"
+                },
+            )
+            return
+        }
+        if (_uiState.value.installDependencyDialog?.target?.info?.id == id) return
+        viewModelScope.launch {
+            val target = RepoPluginItem(info = info, installed = detail.installed)
+            val plan = resolveInstallDependencies(info, version)
+            if (plan.needsPrompt) {
+                showInstallDependencyDialog(target, version, plan, updateOf = null)
+            } else {
+                startInstall(target, version, plan.plugins, fromVersionsPage = false)
+            }
+        }
+    }
+
+    /** 商城详情页里点「卸载」：走同一套卸载流程；内核停止时接着弹确认窗（页面已返回列表）。 */
+    fun uninstallFromDetail(key: String) {
+        val id = key.removePrefix(PLUGIN_DETAIL_KEY_REPO)
+        val context = appContext ?: return
+        val installed = _uiState.value.installed.firstOrNull { it.installed.id == id }?.installed
+            ?: PluginStore.installed(context).firstOrNull { it.id == id }
+            ?: return
+        uninstall(installed)
+        if (!kernelRunning) requestUninstallConfirm(installed.id)
+    }
+
+    /** 关掉插件详情页（返回键 / 离开页面时调用）。 */
+    fun closePluginDetail() {
+        _uiState.update { it.copy(pluginDetail = null) }
+    }
+
+    /** 按卡片标识回查当前列表，拼出详情页要用的完整数据；找不到返回 null。 */
+    private fun resolvePluginDetail(key: String): PluginDetailState? {
+        val state = _uiState.value
+        if (key.startsWith(PLUGIN_DETAIL_KEY_REPO)) {
+            val id = key.removePrefix(PLUGIN_DETAIL_KEY_REPO)
+            val repoItem = state.repoItems.firstOrNull { it.info.id == id }
+            val info = repoItem?.info ?: allPlugins.firstOrNull { it.id == id } ?: return null
+            val installed = repoItem?.installed
+                ?: state.installed.firstOrNull { it.installed.id == id }?.installed
+                ?: appContext?.let { context ->
+                    PluginStore.installed(context).firstOrNull { it.id == id }
+                }
+            val recommended = info.selectVersion()
+            return PluginDetailState(
+                key = key,
+                kind = PluginCardKind.NORMAL,
+                name = info.name.ifBlank { id },
+                id = id,
+                version = installed?.version?.ifBlank { info.latest } ?: info.latest,
+                summary = info.description.ifBlank { info.summary },
+                installed = installed,
+                info = info,
+                repoMode = true,
+                repoVersion = recommended,
+                recommendedVersion = recommended?.version,
+                deviceSupported = info.supportsDevice(),
+                readme = info.description.takeIf { it.isNotBlank() }
+                    ?: info.summary.takeIf { it.isNotBlank() },
+            )
+        }
+        state.installed.firstOrNull { it.detailKey == key }?.let { item ->
+            val installed = item.installed
+            val name = item.info?.name.orEmpty()
+                .ifBlank { installed.name }
+                .ifBlank { item.kernel?.displayName.orEmpty() }
+                .ifBlank { installed.id }
+            return PluginDetailState(
+                key = key,
+                kind = item.kind,
+                name = name,
+                id = installed.id,
+                version = installed.version.ifBlank { item.info?.latest.orEmpty() },
+                summary = item.info?.summary.orEmpty()
+                    .ifBlank { installed.summary }
+                    .ifBlank { item.kernel?.description.orEmpty() },
+                installed = installed,
+                info = item.info,
+                kernel = item.kernel,
+                skipped = item.skipped,
+                missingDepends = item.missingDepends,
+                missingOptionalDepends = item.missingOptionalDepends,
+                readme = item.info?.description?.takeIf { it.isNotBlank() }
+                    ?: installed.summary.takeIf { it.isNotBlank() },
+            )
+        }
+        val report = kernelReport ?: return null
+        if (key.startsWith(PLUGIN_DETAIL_KEY_SKIPPED)) {
+            val skipped = report.skippedPlugins
+                .firstOrNull { PLUGIN_DETAIL_KEY_SKIPPED + it.path == key }
+                ?: return null
+            return PluginDetailState(
+                key = key,
+                kind = PluginCardKind.SKIPPED,
+                name = skipped.path.substringAfterLast('/').ifBlank { skipped.path },
+                id = skipped.path,
+                version = "",
+                summary = skipped.reason,
+                skipped = skipped,
+            )
+        }
+        if (key.startsWith(PLUGIN_DETAIL_KEY_KERNEL)) {
+            val kernel = report.plugins
+                .firstOrNull { PLUGIN_DETAIL_KEY_KERNEL + it.path == key }
+                ?: return null
+            return PluginDetailState(
+                key = key,
+                kind = PluginCardKind.ORPHAN,
+                name = kernel.displayName.ifBlank { kernel.name }.ifBlank { kernel.file },
+                id = kernel.name.ifBlank { kernel.file },
+                version = kernel.version,
+                summary = kernel.description,
+                kernel = kernel,
+                readme = kernel.description.takeIf { it.isNotBlank() },
+            )
+        }
+        return null
+    }
+
+    /**
+     * 拉插件自己的 README 填到详情页的「自述文件」标签。
+     *
+     * 拉不到时保留索引里的 description 保底正文，并标记 [PluginDetailState.readmeFailed]，
+     * 界面据此提示「当前展示的是简介」。页面已经切走（key 变了）时丢弃结果。
+     */
+    private fun loadDetailReadme(key: String, info: PluginInfo?) {
+        info ?: return
+        if (info.repo.isBlank()) return
+        _uiState.update { state ->
+            val current = state.pluginDetail ?: return@update state
+            if (current.key != key) return@update state
+            state.copy(pluginDetail = current.copy(readmeLoading = true))
+        }
+        viewModelScope.launch {
+            val readme = repository.fetchPluginReadme(info)
+            _uiState.update { state ->
+                val current = state.pluginDetail ?: return@update state
+                if (current.key != key) return@update state
+                if (readme == null) {
+                    state.copy(pluginDetail = current.copy(readmeLoading = false, readmeFailed = true))
+                } else {
+                    state.copy(
+                        pluginDetail = current.copy(
+                            readme = readme.markdown,
+                            readmeBaseUrl = readme.url,
+                            readmeLoading = false,
+                            readmeFailed = false,
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     /**
@@ -215,71 +456,6 @@ class PluginViewModel(
     fun toggleRepoSortByName() {
         _uiState.update { it.copy(repoSortByName = !it.repoSortByName) }
         rebuildItems()
-    }
-
-    /**
-     * 打开插件详情弹窗：先展示索引里的 description / summary 保底，再异步拉取明细分片与
-     * 插件自己的 README。
-     *
-     * 新版索引是轻索引，列表项没有描述和版本表，所以要在这里补一次分片请求。
-     * 正文优先用插件目录下的 README（一个仓库多个插件时按插件区分），拉不到才回落到
-     * 分片里的 `description`。
-     */
-    fun openDetail(item: RepoPluginItem) {
-        val fallback = item.info.description.ifBlank { item.info.summary }
-        _uiState.update {
-            it.copy(
-                detailItem = item,
-                detailMarkdown = fallback.ifBlank { null },
-                detailMarkdownBaseUrl = null,
-            )
-        }
-        ensureDetail(
-            info = item.info,
-            onLoaded = { detail ->
-                val doc = detail.description
-                _uiState.update { state ->
-                    val current = state.detailItem
-                    if (current?.info?.id != detail.id) return@update state
-                    state.copy(
-                        detailItem = current.copy(
-                            info = detail,
-                            deviceSupported = detail.supportsDevice(),
-                        ),
-                        detailMarkdown = doc.ifBlank { fallback }.ifBlank { null },
-                        detailMarkdownBaseUrl = null,
-                    )
-                }
-                // 分片里的 description 只是简介；正文用插件目录下的 README（拉到再替换）。
-                loadPluginReadme(detail)
-            },
-            onError = { loadPluginReadme(item.info) },
-        )
-    }
-
-    /**
-     * 拉插件自己的 README（插件目录下那份）替换正文；拉不到就保留分片里的 `description`。
-     *
-     * 仓库首页的统一介绍不是插件文档，不再使用。
-     */
-    private fun loadPluginReadme(info: PluginInfo) {
-        val repo = info.repo
-        if (repo.isBlank()) return
-        viewModelScope.launch {
-            val readme = repository.fetchPluginReadme(info) ?: return@launch
-            if (_uiState.value.detailItem?.info?.id != info.id) return@launch
-            // README 里的图片多写成相对路径，把 README 自己的地址一起交给界面当 base URL。
-            _uiState.update {
-                it.copy(detailMarkdown = readme.markdown, detailMarkdownBaseUrl = readme.url)
-            }
-        }
-    }
-
-    /** 关闭插件详情弹窗。 */
-    fun dismissDetail() {
-        _uiState.update {
-            it.copy(detailItem = null, detailMarkdown = null, detailMarkdownBaseUrl = null)
-        }
     }
 
     /** 展开 / 收起一张商城插件卡。 */
@@ -941,6 +1117,9 @@ class PluginViewModel(
         val stagedIds = state.uninstallPendingIds
         val previousInstalled = state.installed.associateBy { it.installed.id }
         val allInstalled = PluginStore.installedIncludingSystem(context)
+        // 内核报告里「扫描到但没进内核」的候选；能用文件名对上已装插件的会在下面被合并掉。
+        val skippedCandidates = kernelReport?.skippedPlugins.orEmpty()
+        val matchedSkipped = mutableSetOf<KernelSkippedPlugin>()
         // 只有「启用中」的已装插件才算满足依赖：停用的插件内核不会加载，依赖它的插件会变「待依赖」。
         val provided = buildSet {
             for (plugin in allInstalled) {
@@ -953,11 +1132,22 @@ class PluginViewModel(
             val kernelInfo = kernelPlugins
                 .firstOrNull { it !in matchedKernel && it.matches(pluginDirPath, registered) }
                 ?.also { matchedKernel += it }
+            // 内核在扫描阶段跳过的文件也按文件名对上，卡片同样置灰，不再额外重复一张卡。
+            val skipped = skippedCandidates
+                .firstOrNull { it !in matchedSkipped && it.matches(registered) }
+                ?.also { matchedSkipped += it }
             val previous = previousInstalled[registered.id]
             InstalledPluginItem(
                 installed = registered,
                 info = pluginById[registered.id],
                 kernel = kernelInfo,
+                // 内核明确报了 failed 才算加载失败：内核没跑 / 没匹配上时卡片保持正常样式。
+                kind = when {
+                    kernelInfo?.state == KernelPluginState.FAILED -> PluginCardKind.FAILED
+                    skipped != null -> PluginCardKind.SKIPPED
+                    else -> PluginCardKind.NORMAL
+                },
+                skipped = skipped,
                 confirmUninstall = registered.id in stagedIds,
                 // 目标版本仍要高于本地版本才算更新：刚升级完按钮会立刻消失。
                 updateVersion = updateTargets[registered.id]
@@ -970,8 +1160,37 @@ class PluginViewModel(
                     .distinct(),
             )
         }
-        // 内核里有、注册表里对应不上的条目：单独列出，不要因为匹配不上就丢掉。
+        // 内核里有、注册表里对应不上的条目：不再单列区块，改成同样的插件卡片排在列表末尾，
+        // 点进去在详情页的「运行信息」里看内核给的错误。
         val kernelOrphans = kernelPlugins.filterNot { it in matchedKernel }
+        val extraEntries = buildList {
+            skippedCandidates.filterNot { it in matchedSkipped }.forEach { skipped ->
+                val fileName = skipped.path.substringAfterLast('/')
+                add(
+                    PluginExtraEntry(
+                        key = PLUGIN_DETAIL_KEY_SKIPPED + skipped.path,
+                        detailKey = PLUGIN_DETAIL_KEY_SKIPPED + skipped.path,
+                        name = fileName.ifBlank { skipped.path },
+                        version = "",
+                        summary = skipped.reason,
+                        kind = PluginCardKind.SKIPPED,
+                    ),
+                )
+            }
+            kernelOrphans.forEach { plugin ->
+                add(
+                    PluginExtraEntry(
+                        key = PLUGIN_DETAIL_KEY_KERNEL + plugin.path,
+                        detailKey = PLUGIN_DETAIL_KEY_KERNEL + plugin.path,
+                        name = plugin.displayName.ifBlank { plugin.name }.ifBlank { plugin.file },
+                        version = plugin.version,
+                        summary = plugin.description,
+                        kind = PluginCardKind.ORPHAN,
+                        state = plugin.state,
+                    ),
+                )
+            }
+        }
 
         val rebootNeeded = installedItems.any { it.installed.pendingRestart || it.installed.pendingUninstall }
 
@@ -985,8 +1204,7 @@ class PluginViewModel(
         _uiState.update {
             it.copy(
                 installed = installedItems,
-                kernelSkipped = kernelReport?.skippedPlugins.orEmpty(),
-                kernelOrphans = kernelOrphans,
+                kernelExtras = extraEntries,
                 repoItems = repoItems,
                 rebootNeeded = rebootNeeded,
                 uninstallPendingIds = uninstallPendingIds,
@@ -1083,6 +1301,13 @@ class PluginViewModel(
         return path == base || path.startsWith("$base/") || file == fileName
     }
 
+    /** 跳过条目只有路径：末段文件名与已装插件的文件名 / 包目录名一致，就视为同一个插件。 */
+    private fun KernelSkippedPlugin.matches(installed: InstalledPlugin): Boolean {
+        val fileName = installed.fileName
+        if (fileName.isBlank()) return false
+        return path.trimEnd('/').substringAfterLast('/') == fileName
+    }
+
     /** 清掉仓库卡片上残留的安装进度（版本页安装不在仓库卡片上展示进度）。 */
     private fun clearRepoInstallProgress(id: String) {
         _uiState.update { state ->
@@ -1170,3 +1395,12 @@ class PluginViewModel(
         }
     }
 }
+
+/**
+ * 详情页默认选的版本：版本表里 ABI 与内核严格一致、未下架且有本平台包的最新一版。
+ *
+ * 和 [selectVersion] 的区别是 ABI 必须相等——低 ABI 的插件在新内核里同样加载不了，
+ * 商店「abi ≤ 宿主即可装」的规则对详情页的版本选择太松。
+ */
+private fun PluginInfo.selectCompatibleVersion(): PluginVersion? =
+    versions.lastOrNull { it.isAbiCompatible() && it.isUsable() && it.assetForDevice() != null }

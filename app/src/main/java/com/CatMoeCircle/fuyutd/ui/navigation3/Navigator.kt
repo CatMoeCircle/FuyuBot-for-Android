@@ -46,6 +46,7 @@ class Navigator(
 }
 
 private const val PLUGIN_VERSIONS_PREFIX = "pluginVersions:"
+private const val PLUGIN_DETAIL_PREFIX = "pluginDetail:"
 
 private fun Route.encode(): String = when (this) {
     Route.Main -> "main"
@@ -54,6 +55,7 @@ private fun Route.encode(): String = when (this) {
     Route.UpdateCheck -> "updateCheck"
     Route.PluginRepo -> "pluginRepo"
     is Route.PluginVersions -> PLUGIN_VERSIONS_PREFIX + pluginId
+    is Route.PluginDetail -> PLUGIN_DETAIL_PREFIX + key
 }
 
 private fun decodeRoute(encoded: String): Route? = when {
@@ -64,6 +66,8 @@ private fun decodeRoute(encoded: String): Route? = when {
     encoded == "pluginRepo" -> Route.PluginRepo
     encoded.startsWith(PLUGIN_VERSIONS_PREFIX) ->
         Route.PluginVersions(encoded.removePrefix(PLUGIN_VERSIONS_PREFIX))
+    encoded.startsWith(PLUGIN_DETAIL_PREFIX) ->
+        Route.PluginDetail(encoded.removePrefix(PLUGIN_DETAIL_PREFIX))
     else -> null
 }
 

@@ -7,6 +7,7 @@
     <string name="plugin_kernel_state_activating">加载中</string>
     <string name="plugin_kernel_state_failed">加载失败</string>
     <string name="plugin_kernel_state_unknown">状态未知</string>
+    <string name="plugin_kernel_state_skipped">已跳过</string>
 
     <!-- 单个插件的内核信息 -->
     <string name="plugin_kernel_reason">原因：%1$s</string>

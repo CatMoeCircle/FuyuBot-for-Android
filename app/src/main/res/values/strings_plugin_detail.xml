@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 插件详情页（自述文件 / 版本信息 / 运行信息）的文案。 -->
+<resources>
+    <!-- 三个标签 -->
+    <string name="plugin_detail_tab_readme">自述文件</string>
+    <string name="plugin_detail_tab_version">版本信息</string>
+    <string name="plugin_detail_tab_runtime">运行信息</string>
+
+    <!-- 页面状态 -->
+    <string name="plugin_detail_missing">插件不存在或已被移除</string>
+    <string name="plugin_detail_no_readme">这个插件没有自述文件</string>
+    <string name="plugin_detail_readme_loading">正在加载自述文件…</string>
+    <string name="plugin_detail_readme_failed">自述文件加载失败，下面是插件简介</string>
+    <string name="plugin_detail_runtime_empty">内核还没有上报这个插件的运行信息</string>
+    <string name="plugin_detail_value_empty">—</string>
+
+    <!-- 版本信息行的标签 -->
+    <string name="plugin_detail_name">名称</string>
+    <string name="plugin_detail_id">ID</string>
+    <string name="plugin_detail_local_version">本地版本</string>
+    <string name="plugin_detail_latest_version">商城最新版本</string>
+    <string name="plugin_detail_selected_version">已选版本</string>
+    <string name="plugin_detail_incompatible_version">不兼容当前版本</string>
+    <string name="plugin_detail_recommended_mark">推荐</string>
+    <string name="plugin_detail_version_unavailable">选中的版本装不了（已下架、ABI 太高或没有本平台包）</string>
+    <string name="plugin_detail_version_abi">版本 ABI</string>
+    <string name="plugin_detail_version_asset">安装包</string>
+    <string name="plugin_detail_installed_version">已安装版本</string>
+    <string name="plugin_detail_not_installed">未安装</string>
+    <string name="plugin_detail_device_unsupported">当前设备没有可用的安装包</string>
+    <string name="plugin_detail_install">安装</string>
+    <string name="plugin_detail_uninstall">卸载</string>
+    <string name="plugin_detail_enabled">启用状态</string>
+    <string name="plugin_detail_enabled_on">已启用</string>
+    <string name="plugin_detail_enabled_off">已停用</string>
+    <string name="plugin_detail_install_file">安装位置</string>
+    <string name="plugin_detail_abi">插件 ABI</string>
+    <string name="plugin_detail_platforms">支持平台</string>
+    <string name="plugin_detail_depends">依赖</string>
+    <string name="plugin_detail_optional_depends">可选依赖</string>
+    <string name="plugin_detail_provides">提供的服务</string>
+    <string name="plugin_detail_license">许可证</string>
+    <string name="plugin_detail_homepage">主页</string>
+    <string name="plugin_detail_repo">仓库</string>
+
+    <!-- 运行信息行的标签 -->
+    <string name="plugin_detail_runtime_state">内核状态</string>
+    <string name="plugin_detail_runtime_reason">失败原因</string>
+    <string name="plugin_detail_runtime_missing">缺少的能力</string>
+    <string name="plugin_detail_runtime_inject">注入依赖</string>
+    <string name="plugin_detail_runtime_soft_inject">软注入依赖</string>
+    <string name="plugin_detail_runtime_path">插件路径</string>
+    <string name="plugin_detail_runtime_file">插件文件</string>
+    <string name="plugin_detail_runtime_abi">内核插件 ABI</string>
+    <string name="plugin_detail_runtime_pending">待生效</string>
+    <string name="plugin_detail_skip_reason">跳过原因</string>
+    <string name="plugin_detail_missing_depends">缺少依赖</string>
+    <string name="plugin_detail_missing_optional_depends">缺少可选依赖</string>
+
+    <!-- 内核状态中性描述（详情页「运行信息」用） -->
+    <string name="plugin_detail_kernel_no_entry">内核报告里没有这个插件</string>
+</resources>

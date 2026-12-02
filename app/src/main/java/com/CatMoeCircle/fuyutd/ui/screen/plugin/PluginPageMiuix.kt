@@ -48,9 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.CatMoeCircle.fuyutd.R
-import com.CatMoeCircle.fuyutd.data.kernel.KernelPluginInfo
 import com.CatMoeCircle.fuyutd.data.kernel.KernelPluginState
-import com.CatMoeCircle.fuyutd.data.kernel.KernelSkippedPlugin
 import com.CatMoeCircle.fuyutd.data.plugin.InstalledPlugin
 import com.CatMoeCircle.fuyutd.ui.theme.LocalEnableBlur
 import com.CatMoeCircle.fuyutd.ui.util.BlurredBar
@@ -78,6 +76,7 @@ fun PluginPageMiuix(
     uiState: PluginUiState,
     actions: PluginScreenActions,
     bottomInnerPadding: Dp,
+    onOpenDetail: (String) -> Unit,
 ) {
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
@@ -145,6 +144,7 @@ fun PluginPageMiuix(
                         actions = actions,
                         bottomInnerPadding = bottomInnerPadding,
                         nestedScrollConnection = scrollBehavior.nestedScrollConnection,
+                        onOpenDetail = onOpenDetail,
                     )
                 }
             }
@@ -194,12 +194,10 @@ private fun InstalledListMiuix(
     actions: PluginScreenActions,
     bottomInnerPadding: Dp,
     nestedScrollConnection: androidx.compose.ui.input.nestedscroll.NestedScrollConnection,
+    onOpenDetail: (String) -> Unit,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
-        if (uiState.installed.isEmpty() &&
-            uiState.kernelSkipped.isEmpty() &&
-            uiState.kernelOrphans.isEmpty()
-        ) {
+        if (uiState.installed.isEmpty() && uiState.kernelExtras.isEmpty()) {
             PluginCenterHint(stringResource(R.string.plugin_empty))
         } else {
             LazyColumn(
@@ -208,10 +206,11 @@ private fun InstalledListMiuix(
                     .scrollEndHaptic()
                     .overScrollVertical()
                     .nestedScroll(nestedScrollConnection),
-                contentPadding = PaddingValues(top = 8.dp, bottom = bottomInnerPadding + 12.dp),
+                // 底部预留悬浮「＋」的高度（56dp）+ 上下留白，否则最后一张卡片的卸载按钮会被挡住。
+                contentPadding = PaddingValues(top = 8.dp, bottom = bottomInnerPadding + 88.dp),
                 overscrollEffect = null,
             ) {
-                items(uiState.installed, key = { it.installed.id }) { item ->
+                items(uiState.installed, key = { it.detailKey }) { item ->
                     InstalledCardMiuix(
                         item = item,
                         onToggleEnabled = actions.onToggleEnabled,
@@ -220,18 +219,15 @@ private fun InstalledListMiuix(
                         onRestoreUninstall = actions.onRestoreUninstall,
                         onUndoUninstall = actions.onUndoUninstall,
                         onUpdate = actions.onUpdate,
+                        onOpenDetail = { onOpenDetail(item.detailKey) },
                     )
                 }
-                // 内核报告只在真的有内容时才出区块：内核没跑 / 没拿到报告时列表保持原样。
-                if (uiState.kernelSkipped.isNotEmpty()) {
-                    item(key = "kernel_skipped") {
-                        KernelSkippedCardMiuix(items = uiState.kernelSkipped)
-                    }
-                }
-                if (uiState.kernelOrphans.isNotEmpty()) {
-                    item(key = "kernel_orphans") {
-                        KernelOrphanCardMiuix(items = uiState.kernelOrphans)
-                    }
+                // 内核跳过 / 未注册的插件跟已装插件排在同一列，不再单列底部区块。
+                items(uiState.kernelExtras, key = { it.key }) { extra ->
+                    PluginExtraCardMiuix(
+                        entry = extra,
+                        onOpenDetail = { onOpenDetail(extra.detailKey) },
+                    )
                 }
             }
         }
@@ -247,6 +243,7 @@ private fun InstalledCardMiuix(
     onRestoreUninstall: (String) -> Unit,
     onUndoUninstall: (InstalledPlugin) -> Unit,
     onUpdate: (InstalledPluginItem) -> Unit,
+    onOpenDetail: () -> Unit,
 ) {
     val installed = item.installed
     val kernel = item.kernel
@@ -273,13 +270,16 @@ private fun InstalledCardMiuix(
         pendingConfirm -> ({ onRequestConfirmUninstall(installed.id) })
         else -> ({ onUninstall(installed) })
     }
-    var expanded by remember(installed.id) { mutableStateOf(false) }
+    // 内核明确报了加载失败：整张卡片置灰，开关显示为关闭。
+    val failed = item.kind == PluginCardKind.FAILED
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (failed) 0.55f else 1f)
             .padding(bottom = 12.dp),
         insideMargin = PaddingValues(16.dp),
+        onClick = onOpenDetail,
     ) {
         Column {
             Row(
@@ -317,8 +317,9 @@ private fun InstalledCardMiuix(
                     }
                 }
                 Switch(
-                    enabled = !struck,
-                    checked = installed.enabled && !installed.pendingUninstall,
+                    // 加载失败的插件开关只做状态展示：显示为关闭，且不响应点击。
+                    enabled = !struck && !failed,
+                    checked = if (failed) false else installed.enabled && !installed.pendingUninstall,
                     onCheckedChange = { checked ->
                         if (checked != installed.enabled) onToggleEnabled(installed, checked)
                     },
@@ -332,7 +333,7 @@ private fun InstalledCardMiuix(
                     fontSize = 14.sp,
                     color = colorScheme.onSurfaceVariantSummary,
                     textDecoration = textDecoration,
-                    maxLines = if (expanded) Int.MAX_VALUE else 2,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -396,8 +397,18 @@ private fun InstalledCardMiuix(
                 )
             }
 
-            if (kernel != null && kernel.state == KernelPluginState.PENDING && kernel.missing.isNotEmpty()) {
+            // 内核在扫描阶段就把这个文件跳过了：把原因写在小字里，点卡片可在详情页看到完整说明。
+            val skipReason = item.skipped?.reason.orEmpty()
+            if (skipReason.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.plugin_kernel_reason, skipReason),
+                    fontSize = 12.sp,
+                    color = colorScheme.error,
+                )
+            }
+
+            if (kernel != null && kernel.state == KernelPluginState.PENDING && kernel.missing.isNotEmpty()) {                Spacer(Modifier.height(6.dp))
                 Text(
                     text = stringResource(
                         R.string.plugin_kernel_missing,
@@ -555,130 +566,96 @@ private fun KernelStateBadgeMiuix(state: KernelPluginState) {
     )
 }
 
-/** 「内核跳过的插件」：内核在插件目录里扫到、但连内核都没进去的候选。 */
+/**
+ * 内核里有、注册表里没有的插件卡片（内核跳过 / 内核已加载但未注册）。
+ *
+ * 跳过与加载失败一样整卡置灰；跳过的插件在内核眼里是「目录里有、但没进内核」，
+ * 与用户启停无关，所以开关保持开启且只做展示。整张卡可点，进详情页的「运行信息」看原因。
+ */
 @Composable
-private fun KernelSkippedCardMiuix(items: List<KernelSkippedPlugin>) {
+private fun PluginExtraCardMiuix(
+    entry: PluginExtraEntry,
+    onOpenDetail: () -> Unit,
+) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (entry.kind.grayed) 0.55f else 1f)
             .padding(bottom = 12.dp),
         insideMargin = PaddingValues(16.dp),
+        onClick = onOpenDetail,
     ) {
         Column {
-            Text(
-                text = stringResource(R.string.plugin_kernel_skipped_title),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = colorScheme.onSurface,
-            )
-            Text(
-                text = stringResource(R.string.plugin_kernel_skipped_desc),
-                fontSize = 12.sp,
-                color = colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            items.forEach { skipped ->
-                Column(modifier = Modifier.padding(top = 10.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 4.dp),
+                ) {
                     Text(
-                        text = skipped.path.substringAfterLast('/'),
-                        fontSize = 14.sp,
+                        text = entry.name,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Medium,
                         color = colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (skipped.reason.isNotBlank()) {
-                        Text(
-                            text = stringResource(R.string.plugin_kernel_reason, skipped.reason),
-                            fontSize = 12.sp,
-                            color = colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (entry.version.isNotBlank()) {
+                            Text(
+                                text = "${stringResource(R.string.plugin_version)}: ${entry.version}",
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(top = 2.dp),
+                                fontWeight = FontWeight.Medium,
+                                color = colorScheme.onSurfaceVariantSummary,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        if (entry.state != null) {
+                            KernelStateBadgeMiuix(state = entry.state)
+                        } else {
+                            SkippedBadgeMiuix()
+                        }
                     }
                 }
+                Switch(
+                    // 只做展示：跳过 / 未注册的插件在插件页里不能启停。
+                    enabled = false,
+                    checked = entry.kind != PluginCardKind.FAILED,
+                    onCheckedChange = { },
+                )
+            }
+            if (entry.summary.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = entry.summary,
+                    fontSize = 14.sp,
+                    color = colorScheme.onSurfaceVariantSummary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
 }
 
-/** 「内核已加载但不在本机注册表」：匹配不上注册表的条目单独列出，不丢。 */
+/** 「已跳过」徽标：内核在扫描阶段就没让这个候选进内核。 */
 @Composable
-private fun KernelOrphanCardMiuix(items: List<KernelPluginInfo>) {
-    Card(
+private fun SkippedBadgeMiuix() {
+    Text(
+        text = stringResource(R.string.plugin_kernel_state_skipped),
+        fontSize = 11.sp,
+        color = colorScheme.onSurfaceVariantSummary,
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 12.dp),
-        insideMargin = PaddingValues(16.dp),
-    ) {
-        Column {
-            Text(
-                text = stringResource(R.string.plugin_kernel_orphans_title),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = colorScheme.onSurface,
-            )
-            Text(
-                text = stringResource(R.string.plugin_kernel_orphans_desc),
-                fontSize = 12.sp,
-                color = colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            items.forEach { plugin ->
-                Column(modifier = Modifier.padding(top = 10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = plugin.displayName.ifBlank { plugin.name }
-                                .ifBlank { plugin.file },
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        KernelStateBadgeMiuix(state = plugin.state)
-                    }
-                    if (plugin.description.isNotBlank()) {
-                        Text(
-                            text = plugin.description,
-                            fontSize = 12.sp,
-                            color = colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.padding(top = 2.dp),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.plugin_kernel_file, plugin.file),
-                        fontSize = 12.sp,
-                        color = colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(top = 2.dp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (plugin.reason.isNotBlank()) {
-                        Text(
-                            text = stringResource(R.string.plugin_kernel_reason, plugin.reason),
-                            fontSize = 12.sp,
-                            color = colorScheme.error,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    if (plugin.state == KernelPluginState.PENDING && plugin.missing.isNotEmpty()) {
-                        Text(
-                            text = stringResource(
-                                R.string.plugin_kernel_missing,
-                                plugin.missing.joinToString("、"),
-                            ),
-                            fontSize = 12.sp,
-                            color = colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
+            .clip(RoundedCornerShape(6.dp))
+            .background(colorScheme.surfaceContainerHigh)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+    )
 }
 
 @Composable
