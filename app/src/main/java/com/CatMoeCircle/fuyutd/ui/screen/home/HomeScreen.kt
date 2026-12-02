@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.CatMoeCircle.fuyutd.R
 import com.CatMoeCircle.fuyutd.ui.LocalUiMode
 import com.CatMoeCircle.fuyutd.ui.UiMode
+import com.CatMoeCircle.fuyutd.ui.component.bottombar.LocalMainPagerState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -45,12 +46,17 @@ fun HomeScreen(
     onStop: () -> Unit,
     bottomInnerPadding: Dp,
 ) {
+    // 点「已加载 / 失败 / 跳过」都跳到插件页：那里按内核状态把卡片置灰、把错误点进详情看。
+    val mainPagerState = LocalMainPagerState.current
+    val onOpenPlugins: () -> Unit = { mainPagerState.animateToPage(2) }
+
     when (LocalUiMode.current) {
         UiMode.Miuix -> HomeMiuix(
             state = state,
             onStart = onStart,
             onStop = onStop,
             bottomInnerPadding = bottomInnerPadding,
+            onOpenPlugins = onOpenPlugins,
         )
 
         UiMode.Material -> HomeMaterial(
@@ -58,6 +64,7 @@ fun HomeScreen(
             onStart = onStart,
             onStop = onStop,
             bottomInnerPadding = bottomInnerPadding,
+            onOpenPlugins = onOpenPlugins,
         )
     }
 }

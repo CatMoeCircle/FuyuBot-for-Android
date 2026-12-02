@@ -1,6 +1,7 @@
 package com.CatMoeCircle.fuyutd.ui.screen.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +54,7 @@ fun HomeMaterial(
     onStart: () -> Unit,
     onStop: () -> Unit,
     bottomInnerPadding: Dp,
+    onOpenPlugins: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val cardShape = RoundedCornerShape(HomeCardCornerRadius)
@@ -249,6 +251,7 @@ fun HomeMaterial(
                                 ?: stringResource(R.string.home_value_unknown),
                             unit = stringResource(R.string.home_unit_count),
                             modifier = Modifier.weight(1f),
+                            onClick = onOpenPlugins,
                         )
                         MetricBox(
                             label = stringResource(R.string.home_plugins_failed),
@@ -257,6 +260,7 @@ fun HomeMaterial(
                             unit = stringResource(R.string.home_unit_count),
                             emphasized = (state.failedPluginCount ?: 0) > 0,
                             modifier = Modifier.weight(1f),
+                            onClick = onOpenPlugins,
                         )
                         MetricBox(
                             label = stringResource(R.string.home_plugins_skipped),
@@ -265,6 +269,7 @@ fun HomeMaterial(
                             unit = stringResource(R.string.home_unit_count),
                             emphasized = (state.skippedPluginCount ?: 0) > 0,
                             modifier = Modifier.weight(1f),
+                            onClick = onOpenPlugins,
                         )
                     }
                 }
@@ -479,10 +484,12 @@ private fun MetricBox(
     unit: String,
     modifier: Modifier = Modifier,
     emphasized: Boolean = false,
+    onClick: (() -> Unit)? = null,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     Column(
         modifier = modifier
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 2.dp, vertical = 4.dp),
     ) {
         Text(
